@@ -1,0 +1,46 @@
+name: Android APK (spike)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version '^3' --locked
+      - name: Test Rust
+        run: |
+          cargo test --manifest-path core/Cargo.toml
+          cargo test --manifest-path android-ffi/Cargo.toml
+      - name: Build library native
+        working-directory: android-ffi
+        env:
+          RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+        run: cargo ndk -t arm64-v8a -o ../modules/ujs-engine/android/src/main/jniLibs build --release
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx expo prebuild --platform android --no-install
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: universal-json-studio-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
