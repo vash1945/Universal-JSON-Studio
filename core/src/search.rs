@@ -3,7 +3,7 @@
 
 use crate::tree::{Cur, WS};
 use crate::{Format, Index};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
 const PREVIEW: usize = 200;
@@ -18,6 +18,8 @@ pub struct Query {
     pub in_value: bool,
     /// Gabungan huruf "oasnbz"; kosong = semua tipe.
     pub types: String,
+    /// Value Collection: nama key persis. Bila terisi, teks diabaikan.
+    pub keys: Vec<String>,
 }
 
 /// Satu langkah jalur: posisi node dan urutannya di dalam parent.
@@ -33,6 +35,10 @@ pub struct Hit {
     pub kind: char,
     pub preview: Vec<u8>,
     pub truncated: bool,
+    /// Akhir nilai di file (skalar), untuk diedit.
+    pub end: u64,
+    /// Teks di file, tanpa overlay draft.
+    pub original: Vec<u8>,
     /// Dari akar sampai node yang cocok.
     pub chain: Vec<Seg>,
 }
@@ -85,6 +91,68 @@ pub struct Searcher<R: Read + Seek> {
     pub done: bool,
     /// Record JSONL rusak yang tidak dicari.
     pub skipped: u64,
+    /// Nama key yang ditemui beserta jumlahnya (maksimal MAX_NAMES).
+    pub names: BTreeMap<String, u64>,
+    pub names_full: bool,
+    sort: Option<Sort>,
+}
+
+const MAX_NAMES: usize = 1000;
+
+/// Urutan nilai: null, boolean, angka, string, lalu container; seri = posisi.
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+struct Rank(u8, f64, i128, String, u64);
+
+impl Rank {
+    fn of(h: &Hit) -> Rank {
+        let text = String::from_utf8_lossy(&h.preview).into_owned();
+        let at = h.chain.last().map_or(0, |s| s.start);
+        match h.kind {
+            'z' => Rank(0, 0.0, 0, text, at),
+            'b' => Rank(1, 0.0, 0, text, at),
+            'n' => Rank(2, text.parse().unwrap_or(0.0), text.parse().unwrap_or(0), String::new(), at),
+            's' => {
+                let mut out = String::new();
+                let mut c = Cur { r: BufReader::new(io::Cursor::new(h.preview.clone())), pos: 0 };
+                // Preview yang terpotong berhenti di akhir data; bagian terbaca tetap dipakai.
+                let _ = string(&mut c, &mut |ch| out.extend(ch.to_lowercase()), &mut |_| {});
+                Rank(3, 0.0, 0, out, at)
+            }
+            _ => Rank(4, 0.0, 0, String::new(), at),
+        }
+    }
+}
+
+struct Entry {
+    rank: Rank,
+    desc: bool,
+    hit: Hit,
+}
+
+impl Ord for Entry {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        let order = self.rank.partial_cmp(&o.rank).unwrap_or(std::cmp::Ordering::Equal);
+        if self.desc { order.reverse() } else { order }
+    }
+}
+impl PartialOrd for Entry {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for Entry {
+    fn eq(&self, o: &Self) -> bool {
+        self.rank == o.rank
+    }
+}
+impl Eq for Entry {}
+
+/// Satu halaman terurut per lintasan, sehingga memori tetap sebesar halaman.
+struct Sort {
+    desc: bool,
+    after: Option<Rank>,
+    heap: BinaryHeap<Entry>,
+    candidates: u64,
 }
 
 fn byte<R: Read + Seek>(c: &mut Cur<R>) -> io::Result<u8> {
@@ -105,7 +173,7 @@ fn hex4<R: Read + Seek>(c: &mut Cur<R>, raw: &mut dyn FnMut(u8)) -> io::Result<u
 
 /// Baca string (posisi di tanda kutip), kirim karakter hasil decode ke `m`
 /// dan byte aslinya ke `raw`.
-fn string<R: Read + Seek>(c: &mut Cur<R>, m: &mut Matcher, raw: &mut dyn FnMut(u8)) -> io::Result<()> {
+fn string<R: Read + Seek>(c: &mut Cur<R>, m: &mut dyn FnMut(char), raw: &mut dyn FnMut(u8)) -> io::Result<()> {
     raw(byte(c)?);
     let mut high: Option<u32> = None;
     loop {
@@ -141,9 +209,9 @@ fn string<R: Read + Seek>(c: &mut Cur<R>, m: &mut Matcher, raw: &mut dyn FnMut(u
             (_, 0xD800..=0xDBFF) => high = Some(code),
             (Some(h), 0xDC00..=0xDFFF) => {
                 let full = 0x10000 + ((h - 0xD800) << 10) + (code - 0xDC00);
-                m.push(char::from_u32(full).unwrap_or('\u{FFFD}'));
+                m(char::from_u32(full).unwrap_or('\u{FFFD}'));
             }
-            _ => m.push(char::from_u32(code).unwrap_or('\u{FFFD}')),
+            _ => m(char::from_u32(code).unwrap_or('\u{FFFD}')),
         }
     }
     Ok(())
@@ -171,7 +239,7 @@ fn scalar<R: Read + Seek>(c: &mut Cur<R>, needle: &str) -> io::Result<(bool, Vec
         }
     };
     if c.peek()? == Some(b'"') {
-        string(c, &mut m, &mut keep)?;
+        string(c, &mut |ch| m.push(ch), &mut keep)?;
     } else {
         while let Some(b) = c.peek()?.filter(|b| !matches!(b, b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n')) {
             c.bump();
@@ -196,7 +264,24 @@ impl<R: Read + Seek> Searcher<R> {
             started: false,
             done: false,
             skipped: 0,
+            names: BTreeMap::new(),
+            names_full: false,
+            sort: None,
         })
+    }
+
+    /// Hasil diurutkan menurut nilai; tiap halaman memindai file sekali.
+    pub fn sorted(mut self, desc: bool) -> Self {
+        self.sort = Some(Sort { desc, after: None, heap: BinaryHeap::new(), candidates: 0 });
+        self
+    }
+
+    fn rewind(&mut self) -> io::Result<()> {
+        self.c.seek(0)?;
+        self.stack.clear();
+        (self.record, self.in_line, self.started, self.skipped) = (0, false, false, 0);
+        self.names.clear();
+        Ok(())
     }
 
     pub fn position(&self) -> u64 {
@@ -208,8 +293,35 @@ impl<R: Read + Seek> Searcher<R> {
         let from = self.c.pos;
         let mut hits = Vec::new();
         while !self.done && hits.len() < max && self.c.pos - from < budget {
-            if let Some(hit) = self.advance(index)? {
-                hits.push(hit);
+            let found = self.advance(index)?;
+            match (&mut self.sort, found) {
+                (None, Some(hit)) => hits.push(hit),
+                (Some(s), Some(hit)) => {
+                    let rank = Rank::of(&hit);
+                    let order = s.after.as_ref().and_then(|a| rank.partial_cmp(a));
+                    let next = if s.desc { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                    if order.is_none_or(|o| o == next) {
+                        s.candidates += 1;
+                        s.heap.push(Entry { rank, desc: s.desc, hit });
+                        if s.heap.len() > max {
+                            s.heap.pop();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.done {
+            if let Some(s) = &mut self.sort {
+                let page = std::mem::take(&mut s.heap).into_sorted_vec();
+                let more = s.candidates > page.len() as u64;
+                s.candidates = 0;
+                s.after = page.last().map(|e| e.rank.clone());
+                hits = page.into_iter().map(|e| e.hit).collect();
+                if more {
+                    self.done = false;
+                    self.rewind()?;
+                }
             }
         }
         Ok(hits)
@@ -229,12 +341,24 @@ impl<R: Read + Seek> Searcher<R> {
             if object {
                 let mut m = Matcher::new(&self.query.text);
                 let mut raw = Vec::new();
-                string(&mut self.c, &mut m, &mut |b| {
+                let mut name = String::new();
+                let mut decoded = |ch| {
+                    m.push(ch);
+                    if name.len() < KEY_MAX {
+                        name.push(ch)
+                    }
+                };
+                string(&mut self.c, &mut decoded, &mut |b| {
                     if raw.len() < KEY_MAX {
                         raw.push(b)
                     }
                 })?;
-                found = m.found();
+                found = if self.query.keys.is_empty() { m.found() } else { self.query.keys.contains(&name) };
+                if self.names.len() < MAX_NAMES || self.names.contains_key(&name) {
+                    *self.names.entry(name).or_insert(0) += 1;
+                } else {
+                    self.names_full = true;
+                }
                 key = Some(raw);
                 self.c.skip_while(b" \t\r\n:")?;
             }
@@ -286,10 +410,13 @@ impl<R: Read + Seek> Searcher<R> {
         let mut kind = kind_of(first);
         let (mut value_found, mut preview, mut truncated) = (false, Vec::new(), false);
         let container = matches!(kind, 'o' | 'a');
+        let (mut end, mut original) = (start, Vec::new());
         if container {
             self.c.bump();
         } else {
             (value_found, preview, truncated) = scalar(&mut self.c, &self.query.text)?;
+            end = self.c.pos;
+            original = preview.clone();
             if let Some(new) = self.drafts.get(&start) {
                 let mut d = Cur { r: BufReader::new(io::Cursor::new(new.clone())), pos: 0 };
                 (value_found, preview, truncated) = scalar(&mut d, &self.query.text)?;
@@ -297,9 +424,15 @@ impl<R: Read + Seek> Searcher<R> {
             }
         }
         let q = &self.query;
-        let text_ok = q.text.is_empty() || (q.in_key && key_found) || (q.in_value && !container && value_found);
+        let text_ok = if q.keys.is_empty() {
+            q.text.is_empty() || (q.in_key && key_found) || (q.in_value && !container && value_found)
+        } else {
+            key_found
+        };
         let matched = text_ok && (q.types.is_empty() || q.types.contains(kind));
         let hit = matched.then(|| Hit {
+            end,
+            original,
             kind,
             preview,
             truncated,

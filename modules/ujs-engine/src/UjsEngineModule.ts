@@ -8,8 +8,8 @@ declare class UjsEngineModule extends NativeModule<{}> {
   save(uri: string, patches: string): Promise<string>;
   restore(uri: string): Promise<string>;
   selfTest(): Promise<string>;
-  searchStart(uri: string, query: string, inKey: boolean, inValue: boolean, types: string, drafts: string): Promise<string>;
-  searchStep(limit: number): Promise<string>;
+  searchStart(uri: string, query: string, inKey: boolean, inValue: boolean, types: string, drafts: string, collect: string): Promise<string>;
+  searchStep(slot: number, limit: number): Promise<string>;
 }
 
 export default requireNativeModule<UjsEngineModule>('UjsEngine');

@@ -25,9 +25,10 @@ object Native {
   external fun restore(fd: Int, dir: String): String
   external fun selfTest(dir: String): String
   external fun searchStart(
-    fd: Int, query: String, inKey: Boolean, inValue: Boolean, types: String, drafts: String
+    fd: Int, query: String, inKey: Boolean, inValue: Boolean, types: String, drafts: String,
+    keys: String, sort: Int
   ): String
-  external fun searchStep(limit: Int): String
+  external fun searchStep(slot: Int, limit: Int): String
 }
 
 class UjsEngineModule : Module() {
@@ -108,11 +109,15 @@ class UjsEngineModule : Module() {
       Native.restore(detach(uri, "rw"), workDir(uri))
     }
 
-    AsyncFunction("searchStart") { uri: String, query: String, inKey: Boolean, inValue: Boolean, types: String, drafts: String ->
-      Native.searchStart(detach(uri, "r"), query, inKey, inValue, types, drafts)
+    AsyncFunction("searchStart") { uri: String, query: String, inKey: Boolean, inValue: Boolean, types: String, drafts: String, collect: String ->
+      // collect = "<sort>\u0000<key>\u0000<key>..."
+      val cut = collect.indexOf('\u0000')
+      val sort = if (cut < 0) -1 else collect.substring(0, cut).toInt()
+      val keys = if (cut < 0) "" else collect.substring(cut + 1)
+      Native.searchStart(detach(uri, "r"), query, inKey, inValue, types, drafts, keys, sort)
     }
 
-    AsyncFunction("searchStep") { limit: Int -> Native.searchStep(limit) }
+    AsyncFunction("searchStep") { slot: Int, limit: Int -> Native.searchStep(slot, limit) }
 
     AsyncFunction("selfTest") { ->
       Native.selfTest(File(context.cacheDir, "selftest").absolutePath)

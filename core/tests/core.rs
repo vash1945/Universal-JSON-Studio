@@ -56,7 +56,7 @@ fn potongan_satu_byte_sama_hasilnya() {
 }
 
 #[test]
-fn sepuluh_kriteria() {
+fn semua_kriteria() {
     let dir = std::env::temp_dir().join("ujs-selftest");
     for (name, result) in selftest(&dir) {
         assert!(result.is_ok(), "{name}: {result:?}");

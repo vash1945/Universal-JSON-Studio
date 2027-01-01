@@ -60,7 +60,7 @@ fn edit(dir: &Path, p: &Path, f: Format, items: Option<u64>, n: usize) -> io::Re
 }
 
 fn find(ix: &Index, p: &Path, text: &str, types: &str, drafts: &[(u64, &str)], batch: usize) -> io::Result<Vec<Hit>> {
-    let q = Query { text: text.into(), in_key: true, in_value: true, types: types.into() };
+    let q = Query { text: text.into(), in_key: true, in_value: true, types: types.into(), keys: Vec::new() };
     let drafts = drafts.iter().map(|&(at, v)| (at, v.into())).collect();
     let mut s = Searcher::new(File::open(p)?, q, drafts)?;
     let mut out = Vec::new();
@@ -160,6 +160,62 @@ fn consistency(dir: &Path, p: &Path, f: Format) -> io::Result<()> {
     restore(&mut file, &dir.join("work"))
 }
 
+/// (jumlah, hasil) untuk beberapa key; `sort` = Some(menurun).
+fn collect(ix: &Index, p: &Path, keys: &[&str], sort: Option<bool>) -> io::Result<Vec<Hit>> {
+    let q = Query { keys: keys.iter().map(|k| k.to_string()).collect(), ..Default::default() };
+    let mut s = Searcher::new(File::open(p)?, q, Default::default())?;
+    if let Some(desc) = sort {
+        s = s.sorted(desc);
+    }
+    let mut out = Vec::new();
+    while !s.done {
+        out.extend(s.step(ix, 100, 4096)?);
+    }
+    Ok(out)
+}
+
+fn values(hits: &[Hit]) -> Vec<String> {
+    hits.iter().map(|h| String::from_utf8_lossy(&h.original).into_owned()).collect()
+}
+
+fn multi_key(p: &Path, f: Format) -> io::Result<()> {
+    let ix = open(p, f)?;
+    let both = collect(&ix, p, &["id", "s"], None)?;
+    let (ids, ss) = (collect(&ix, p, &["id"], None)?, collect(&ix, p, &["s"], None)?);
+    ensure(ids.len() == N && ss.len() == N && both.len() == 2 * N, "jumlah salah")?;
+    let mut merged = [starts(&ids), starts(&ss)].concat();
+    merged.sort();
+    ensure(starts(&both) == merged, "ada duplikat atau terlewat")?;
+    for h in both.iter().step_by(199) {
+        reachable(&ix, p, h)?;
+    }
+    Ok(())
+}
+
+fn ordering(p: &Path, f: Format) -> io::Result<()> {
+    let ix = open(p, f)?;
+    let want: Vec<String> = (0..N).map(|i| i.to_string()).collect();
+    ensure(values(&collect(&ix, p, &["id"], Some(false))?) == want, "urutan naik salah")?;
+    let down: Vec<String> = want.iter().rev().cloned().collect();
+    ensure(values(&collect(&ix, p, &["id"], Some(true))?) == down, "urutan turun salah")?;
+    // Banyak nilai sama: tidak boleh ada yang hilang di batas halaman.
+    ensure(collect(&ix, p, &["s"], Some(false))?.len() == N, "nilai kembar hilang")
+}
+
+fn edit_source(dir: &Path, p: &Path, f: Format) -> io::Result<()> {
+    let ix = open(p, f)?;
+    let before = fs::read(p)?;
+    let old = collect(&ix, p, &["id"], None)?;
+    let patch = Patch { start: old[700].chain.last().unwrap().start, end: old[700].end, bytes: b"-7".to_vec() };
+    let mut file = File::options().read(true).write(true).open(p)?;
+    save(&mut file, &dir.join("work"), f, &[patch], hash(before.as_slice())?)?;
+    let new = values(&collect(&open(p, f)?, p, &["id"], None)?);
+    let old = values(&old);
+    ensure(new.len() == old.len() && new[700] == "-7", "nilai sumber tidak berubah")?;
+    ensure((0..new.len()).all(|i| i == 700 || new[i] == old[i]), "lokasi lain ikut berubah")?;
+    restore(&mut file, &dir.join("work"))
+}
+
 pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
     let _ = fs::remove_dir_all(dir);
     let json = dir.join("t.json");
@@ -229,6 +285,12 @@ pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
         (
             "10 lokasi benar setelah edit",
             run(consistency(dir, &sj, Format::Json).and_then(|_| consistency(dir, &sl, Format::JsonLines))),
+        ),
+        ("11 koleksi banyak key", run(multi_key(&sj, Format::Json).and_then(|_| multi_key(&sl, Format::JsonLines)))),
+        ("12 koleksi terurut", run(ordering(&sj, Format::Json).and_then(|_| ordering(&sl, Format::JsonLines)))),
+        (
+            "13 edit koleksi hanya di sumbernya",
+            run(edit_source(dir, &sj, Format::Json).and_then(|_| edit_source(dir, &sl, Format::JsonLines))),
         ),
     ]
 }

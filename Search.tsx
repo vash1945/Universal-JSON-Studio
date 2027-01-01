@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
-import { call, keyText, type Seg } from './engine';
+import { call, path, type Seg } from './engine';
 
 const PAGE = 100;
 const TYPES = [['s', 'String'], ['n', 'Number'], ['b', 'Boolean'], ['z', 'Null'], ['o', 'Object'], ['a', 'Array']];
@@ -17,19 +17,7 @@ type Props = {
   onPick: (chain: Seg[]) => void;
 };
 
-function path(chain: Seg[], lines: boolean) {
-  const [root, ...rest] = chain;
-  return rest.reduce(
-    (out, s) => {
-      if (s.key === null) return `${out}[${s.index}]`;
-      const k = keyText(s.key);
-      return /^[A-Za-z_]\w*$/.test(k) ? `${out}.${k}` : `${out}[${JSON.stringify(k)}]`;
-    },
-    lines ? `baris ${root.index + 1}: $` : '$',
-  );
-}
-
-function Chip({ label, on, press }: { label: string; on: boolean; press: () => void }) {
+export function Chip({ label, on, press }: { label: string; on: boolean; press: () => void }) {
   return (
     <Pressable onPress={press} style={[styles.chip, on && styles.on]}>
       <Text style={on && styles.onText}>{label}</Text>
@@ -56,12 +44,12 @@ export default function Search({ uri, lines, drafts, version, disabled, onPick }
     setMore(false);
     setHits([]);
     try {
-      if (restart && query.current) await call(Engine.searchStart(uri, ...query.current, drafts));
+      if (restart && query.current) await call(Engine.searchStart(uri, ...query.current, drafts, ''));
       if (id !== run.current) return;
       let page: Hit[] = [];
       let r: Step;
       do {
-        r = await call<Step>(Engine.searchStep(PAGE - page.length));
+        r = await call<Step>(Engine.searchStep(0, PAGE - page.length));
         if (id !== run.current) return;
         page = page.concat(r.hits);
         setHits(page);

@@ -14,7 +14,8 @@ use ujs_core::{pending, restore, save, selftest, Format, HashReader, Index, Patc
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
 
-static SEARCH: Mutex<Option<Searcher<File>>> = Mutex::new(None);
+/// Slot 0 = Cari, slot 1 = Koleksi, agar tidak saling menimpa.
+static SEARCH: Mutex<[Option<Searcher<File>>; 2]> = Mutex::new([None, None]);
 
 fn peak_mb() -> u64 {
     std::fs::read_to_string("/proc/self/status")
@@ -23,16 +24,23 @@ fn peak_mb() -> u64 {
         .map_or(0, |kb| kb / 1024)
 }
 
-fn search_start(file: File, text: String, in_key: bool, in_value: bool, types: String, drafts: &str) -> io::Result<String> {
+fn search_start(file: File, text: String, in_key: bool, in_value: bool, types: String, drafts: &str, keys: &str, sort: i32) -> io::Result<String> {
     let drafts = parse(drafts)?.into_iter().map(|p| (p.start, p.bytes)).collect();
-    *SEARCH.lock().unwrap() = Some(Searcher::new(file, Query { text, in_key, in_value, types }, drafts)?);
+    // `sort`: -1 pencarian biasa; koleksi: 0 urutan file, 1 naik, 2 turun.
+    let slot = (sort >= 0) as usize;
+    let keys = if sort < 0 { Vec::new() } else { keys.split('\0').map(String::from).collect() };
+    let mut s = Searcher::new(file, Query { text, in_key, in_value, types, keys }, drafts)?;
+    if sort > 0 {
+        s = s.sorted(sort == 2);
+    }
+    SEARCH.lock().unwrap()[slot] = Some(s);
     Ok("{}".into())
 }
 
-fn search_step(limit: i32) -> io::Result<String> {
+fn search_step(slot: i32, limit: i32) -> io::Result<String> {
     let session = SESSION.lock().unwrap();
     let mut search = SEARCH.lock().unwrap();
-    let ((index, _), s) = session.as_ref().zip(search.as_mut()).ok_or_else(|| other("pencarian sudah ditutup"))?;
+    let ((index, _), s) = session.as_ref().zip(search[(slot == 1) as usize].as_mut()).ok_or_else(|| other("pencarian sudah ditutup"))?;
     // Maksimal 8 MB per langkah agar progres tampil dan pembatalan cepat.
     let hits: Vec<String> = s
         .step(index, limit.max(1) as usize, 8 << 20)?
@@ -44,14 +52,20 @@ fn search_step(limit: i32) -> io::Result<String> {
                 .map(|g| format!("{{\"start\":{},\"index\":{},\"key\":{}}}", g.start, g.index, g.key.as_deref().map_or("null".into(), text)))
                 .collect();
             format!(
-                "{{\"kind\":\"{}\",\"preview\":{},\"truncated\":{},\"chain\":[{}]}}",
-                h.kind, text(&h.preview), h.truncated, chain.join(",")
+                "{{\"end\":{},\"original\":{},\"kind\":\"{}\",\"preview\":{},\"truncated\":{},\"chain\":[{}]}}",
+                h.end, text(&h.original), h.kind, text(&h.preview), h.truncated, chain.join(",")
             )
         })
         .collect();
+    // Daftar key hanya dikirim bila lintasan selesai.
+    let names: Vec<String> = if s.done {
+        s.names.iter().map(|(k, n)| format!("[{},{n}]", quote(k))).collect()
+    } else {
+        Vec::new()
+    };
     Ok(format!(
-        "{{\"hits\":[{}],\"done\":{},\"scanned\":{},\"skipped\":{},\"peakMb\":{}}}",
-        hits.join(","), s.done, s.position(), s.skipped, peak_mb()
+        "{{\"names\":[{}],\"namesFull\":{},\"hits\":[{}],\"done\":{},\"scanned\":{},\"skipped\":{},\"peakMb\":{}}}",
+        names.join(","), s.names_full, hits.join(","), s.done, s.position(), s.skipped, peak_mb()
     ))
 }
 
@@ -86,7 +100,7 @@ fn open(file: File, lines: bool, dir: &str) -> io::Result<String> {
     io::copy(&mut src, &mut io::sink())?;
     // .json rusak tidak punya Tree View.
     let tree = lines || r.is_valid();
-    *SEARCH.lock().unwrap() = None;
+    *SEARCH.lock().unwrap() = [None, None];
     *SESSION.lock().unwrap() = tree.then_some((index, src.hash));
     let error = r.errors.first().map_or("null".into(), |e| {
         quote(&format!("{:?} di baris {} kolom {}", e.kind, e.line, e.column))
@@ -134,7 +148,7 @@ fn commit(mut file: File, dir: &str, patches: &str) -> io::Result<String> {
     let saved = save(&mut file, Path::new(dir), index.format, &parse(patches)?, *hash)?;
     // Posisi byte sudah berubah: paksa buka ulang.
     *guard = None;
-    *SEARCH.lock().unwrap() = None;
+    *SEARCH.lock().unwrap() = [None, None];
     Ok(format!("{{\"unchanged\":{}}}", saved.unchanged))
 }
 
@@ -202,17 +216,18 @@ pub extern "system" fn Java_expo_modules_ujsengine_Native_selfTest<'a>(
 #[no_mangle]
 pub extern "system" fn Java_expo_modules_ujsengine_Native_searchStart<'a>(
     mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, query: JString<'a>, in_key: jboolean, in_value: jboolean,
-    types: JString<'a>, drafts: JString<'a>,
+    types: JString<'a>, drafts: JString<'a>, keys: JString<'a>, sort: jint,
 ) -> jstring {
     let file = unsafe { File::from_raw_fd(fd) };
     let (query, types, drafts) = (rust(&mut env, &query), rust(&mut env, &types), rust(&mut env, &drafts));
-    let out = search_start(file, query, in_key != 0, in_value != 0, types, &drafts);
+    let keys = rust(&mut env, &keys);
+    let out = search_start(file, query, in_key != 0, in_value != 0, types, &drafts, &keys, sort);
     java(&mut env, reply(out))
 }
 
 #[no_mangle]
 pub extern "system" fn Java_expo_modules_ujsengine_Native_searchStep<'a>(
-    mut env: JNIEnv<'a>, _t: JObject<'a>, limit: jint,
+    mut env: JNIEnv<'a>, _t: JObject<'a>, slot: jint, limit: jint,
 ) -> jstring {
-    java(&mut env, reply(search_step(limit)))
+    java(&mut env, reply(search_step(slot, limit)))
 }

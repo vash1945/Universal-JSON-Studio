@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
+import Collect from './Collect';
 import Search from './Search';
 import { call, keyText, type Seg } from './engine';
 
@@ -24,9 +25,11 @@ export default function App() {
   const [editing, setEditing] = useState<{ item: Item; value: string } | null>(null);
   const [status, setStatus] = useState('Buka file untuk mulai.');
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<'tree' | 'search'>('tree');
+  const [tab, setTab] = useState<'tree' | 'search' | 'collect'>('tree');
   // Naik setiap isi berubah, agar hasil pencarian dihitung ulang.
   const [version, setVersion] = useState(0);
+  // Naik hanya saat file dibaca ulang (buka, simpan, pulihkan).
+  const [reload, setReload] = useState(0);
   const [focus, setFocus] = useState<number | null>(null);
   const list = useRef<FlatList<Row>>(null);
   const dirty = Object.keys(drafts).length;
@@ -98,6 +101,7 @@ export default function App() {
     if (r.tree) await load(uri, ROOT, 0);
     setFocus(null);
     setVersion((v) => v + 1);
+    setReload((v) => v + 1);
   };
 
   const pick = () => {
@@ -204,11 +208,17 @@ export default function App() {
       <View style={styles.bar}>
         <Button title="Pohon" onPress={() => setTab('tree')} disabled={tab === 'tree'} />
         <Button title="Cari" onPress={() => setTab('search')} disabled={tab === 'search' || !doc?.tree} />
+        <Button title="Koleksi" onPress={() => setTab('collect')} disabled={tab === 'collect' || !doc?.tree} />
       </View>
       <Text selectable>{busy ? 'Memproses…' : status}</Text>
       <View style={[styles.fill, tab !== 'search' && styles.hidden]}>
         {doc?.tree && (
           <Search key={doc.uri} uri={doc.uri} lines={doc.lines} drafts={patches} version={version} disabled={busy} onPick={reveal} />
+        )}
+      </View>
+      <View style={[styles.fill, tab !== 'collect' && styles.hidden]}>
+        {doc?.tree && (
+          <Collect key={doc.uri} uri={doc.uri} lines={doc.lines} edits={drafts} patches={patches} reload={reload} disabled={busy} onEdit={press} onPick={reveal} />
         )}
       </View>
       <Text style={[styles.dim, tab !== 'tree' && styles.hidden]}>Baris dimuat: {rows.length}</Text>

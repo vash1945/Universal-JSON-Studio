@@ -13,3 +13,15 @@ export function keyText(raw: string) {
     return raw;
   }
 }
+
+export function path(chain: Seg[], lines: boolean) {
+  const [root, ...rest] = chain;
+  return rest.reduce(
+    (out, s) => {
+      if (s.key === null) return `${out}[${s.index}]`;
+      const k = keyText(s.key);
+      return /^[A-Za-z_]\w*$/.test(k) ? `${out}.${k}` : `${out}[${JSON.stringify(k)}]`;
+    },
+    lines ? `baris ${root.index + 1}: $` : '$',
+  );
+}
