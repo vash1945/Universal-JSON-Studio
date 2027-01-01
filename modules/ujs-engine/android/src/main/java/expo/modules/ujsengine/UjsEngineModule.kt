@@ -24,6 +24,10 @@ object Native {
   external fun save(fd: Int, dir: String, patches: String): String
   external fun restore(fd: Int, dir: String): String
   external fun selfTest(dir: String): String
+  external fun searchStart(
+    fd: Int, query: String, inKey: Boolean, inValue: Boolean, types: String, drafts: String
+  ): String
+  external fun searchStep(limit: Int): String
 }
 
 class UjsEngineModule : Module() {
@@ -103,6 +107,12 @@ class UjsEngineModule : Module() {
     AsyncFunction("restore") { uri: String ->
       Native.restore(detach(uri, "rw"), workDir(uri))
     }
+
+    AsyncFunction("searchStart") { uri: String, query: String, inKey: Boolean, inValue: Boolean, types: String, drafts: String ->
+      Native.searchStart(detach(uri, "r"), query, inKey, inValue, types, drafts)
+    }
+
+    AsyncFunction("searchStep") { limit: Int -> Native.searchStep(limit) }
 
     AsyncFunction("selfTest") { ->
       Native.selfTest(File(context.cacheDir, "selftest").absolutePath)

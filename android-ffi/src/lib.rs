@@ -9,10 +9,51 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use ujs_core::{pending, restore, save, selftest, Format, HashReader, Index, Patch};
+use ujs_core::{pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Searcher};
 
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
+
+static SEARCH: Mutex<Option<Searcher<File>>> = Mutex::new(None);
+
+fn peak_mb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM:"))?.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .map_or(0, |kb| kb / 1024)
+}
+
+fn search_start(file: File, text: String, in_key: bool, in_value: bool, types: String, drafts: &str) -> io::Result<String> {
+    let drafts = parse(drafts)?.into_iter().map(|p| (p.start, p.bytes)).collect();
+    *SEARCH.lock().unwrap() = Some(Searcher::new(file, Query { text, in_key, in_value, types }, drafts)?);
+    Ok("{}".into())
+}
+
+fn search_step(limit: i32) -> io::Result<String> {
+    let session = SESSION.lock().unwrap();
+    let mut search = SEARCH.lock().unwrap();
+    let ((index, _), s) = session.as_ref().zip(search.as_mut()).ok_or_else(|| other("pencarian sudah ditutup"))?;
+    // Maksimal 8 MB per langkah agar progres tampil dan pembatalan cepat.
+    let hits: Vec<String> = s
+        .step(index, limit.max(1) as usize, 8 << 20)?
+        .iter()
+        .map(|h| {
+            let chain: Vec<String> = h
+                .chain
+                .iter()
+                .map(|g| format!("{{\"start\":{},\"index\":{},\"key\":{}}}", g.start, g.index, g.key.as_deref().map_or("null".into(), text)))
+                .collect();
+            format!(
+                "{{\"kind\":\"{}\",\"preview\":{},\"truncated\":{},\"chain\":[{}]}}",
+                h.kind, text(&h.preview), h.truncated, chain.join(",")
+            )
+        })
+        .collect();
+    Ok(format!(
+        "{{\"hits\":[{}],\"done\":{},\"scanned\":{},\"skipped\":{},\"peakMb\":{}}}",
+        hits.join(","), s.done, s.position(), s.skipped, peak_mb()
+    ))
+}
 
 fn quote(s: &str) -> String {
     let mut out = String::from("\"");
@@ -45,6 +86,7 @@ fn open(file: File, lines: bool, dir: &str) -> io::Result<String> {
     io::copy(&mut src, &mut io::sink())?;
     // .json rusak tidak punya Tree View.
     let tree = lines || r.is_valid();
+    *SEARCH.lock().unwrap() = None;
     *SESSION.lock().unwrap() = tree.then_some((index, src.hash));
     let error = r.errors.first().map_or("null".into(), |e| {
         quote(&format!("{:?} di baris {} kolom {}", e.kind, e.line, e.column))
@@ -92,6 +134,7 @@ fn commit(mut file: File, dir: &str, patches: &str) -> io::Result<String> {
     let saved = save(&mut file, Path::new(dir), index.format, &parse(patches)?, *hash)?;
     // Posisi byte sudah berubah: paksa buka ulang.
     *guard = None;
+    *SEARCH.lock().unwrap() = None;
     Ok(format!("{{\"unchanged\":{}}}", saved.unchanged))
 }
 
@@ -154,4 +197,22 @@ pub extern "system" fn Java_expo_modules_ujsengine_Native_selfTest<'a>(
         })
         .collect();
     java(&mut env, lines.join("\n"))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_searchStart<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, query: JString<'a>, in_key: jboolean, in_value: jboolean,
+    types: JString<'a>, drafts: JString<'a>,
+) -> jstring {
+    let file = unsafe { File::from_raw_fd(fd) };
+    let (query, types, drafts) = (rust(&mut env, &query), rust(&mut env, &types), rust(&mut env, &drafts));
+    let out = search_start(file, query, in_key != 0, in_value != 0, types, &drafts);
+    java(&mut env, reply(out))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_searchStep<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, limit: jint,
+) -> jstring {
+    java(&mut env, reply(search_step(limit)))
 }

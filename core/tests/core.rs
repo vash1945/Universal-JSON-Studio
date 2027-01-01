@@ -56,7 +56,7 @@ fn potongan_satu_byte_sama_hasilnya() {
 }
 
 #[test]
-fn tujuh_kriteria() {
+fn sepuluh_kriteria() {
     let dir = std::env::temp_dir().join("ujs-selftest");
     for (name, result) in selftest(&dir) {
         assert!(result.is_ok(), "{name}: {result:?}");
@@ -118,4 +118,19 @@ fn record_rusak_dan_lintas_checkpoint() {
     let (page, more) = ix.children(Cursor::new(src.as_bytes()), None, 1004, 5).unwrap();
     assert_eq!(page.iter().map(|c| c.kind).collect::<String>(), "nxa");
     assert!(!more);
+}
+
+#[test]
+fn teks_di_batas_jendela_string_raksasa() {
+    for pad in 65_500..65_560 {
+        let src = format!("[\"{}JaRuM{}\"]", "a".repeat(pad), "b".repeat(70_000));
+        let (_, ix) = Index::open(src.as_bytes(), Format::Json, 64).unwrap();
+        let q = Query { text: "jarum".into(), in_value: true, ..Default::default() };
+        let mut s = Searcher::new(Cursor::new(src.as_bytes()), q, Default::default()).unwrap();
+        let mut found = 0;
+        while !s.done {
+            found += s.step(&ix, 10, 1000).unwrap().len();
+        }
+        assert_eq!(found, 1, "{pad}");
+    }
 }

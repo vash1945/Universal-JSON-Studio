@@ -23,30 +23,30 @@ pub struct Child {
 pub struct Index {
     pub format: Format,
     big: HashMap<u64, Span>,
-    lines: Vec<u64>,
-    records: u64,
-    has_errors: bool,
+    pub(crate) lines: Vec<u64>,
+    pub(crate) records: u64,
+    pub(crate) has_errors: bool,
 }
 
-struct Cur<R: Read + Seek> {
-    r: BufReader<R>,
-    pos: u64,
+pub(crate) struct Cur<R: Read + Seek> {
+    pub(crate) r: BufReader<R>,
+    pub(crate) pos: u64,
 }
 
 impl<R: Read + Seek> Cur<R> {
-    fn peek(&mut self) -> io::Result<Option<u8>> {
+    pub(crate) fn peek(&mut self) -> io::Result<Option<u8>> {
         Ok(self.r.fill_buf()?.first().copied())
     }
-    fn bump(&mut self) {
+    pub(crate) fn bump(&mut self) {
         self.r.consume(1);
         self.pos += 1;
     }
-    fn seek(&mut self, to: u64) -> io::Result<()> {
+    pub(crate) fn seek(&mut self, to: u64) -> io::Result<()> {
         self.r.seek_relative(to as i64 - self.pos as i64)?;
         self.pos = to;
         Ok(())
     }
-    fn skip_while(&mut self, set: &[u8]) -> io::Result<Option<u8>> {
+    pub(crate) fn skip_while(&mut self, set: &[u8]) -> io::Result<Option<u8>> {
         while let Some(b) = self.peek()? {
             if !set.contains(&b) {
                 return Ok(Some(b));
@@ -55,7 +55,7 @@ impl<R: Read + Seek> Cur<R> {
         }
         Ok(None)
     }
-    fn string(&mut self, mut keep: Option<&mut Vec<u8>>) -> io::Result<()> {
+    pub(crate) fn string(&mut self, mut keep: Option<&mut Vec<u8>>) -> io::Result<()> {
         let (mut escaped, mut first) = (false, true);
         while let Some(b) = self.peek()? {
             self.bump();
@@ -72,7 +72,7 @@ impl<R: Read + Seek> Cur<R> {
     }
 }
 
-const WS: &[u8] = b" \t\r\n";
+pub(crate) const WS: &[u8] = b" \t\r\n";
 
 impl Index {
     pub fn open<R: Read>(src: R, format: Format, min_span: u64) -> io::Result<(Report, Index)> {
@@ -230,7 +230,7 @@ impl Index {
         Ok((out, offset + (limit as u64) < self.records))
     }
 
-    fn skip_line<R: Read + Seek>(&self, c: &mut Cur<R>) -> io::Result<()> {
+    pub(crate) fn skip_line<R: Read + Seek>(&self, c: &mut Cur<R>) -> io::Result<()> {
         c.skip_while(b" \t\r")?;
         if let Some(s) = self.big.get(&c.pos) {
             c.seek(s.end)?;
@@ -244,7 +244,7 @@ impl Index {
         Ok(())
     }
 
-    fn line_valid<R: Read + Seek>(&self, c: &mut Cur<R>) -> io::Result<bool> {
+    pub(crate) fn line_valid<R: Read + Seek>(&self, c: &mut Cur<R>) -> io::Result<bool> {
         let mut sc = Scanner::new(u64::MAX);
         while let Some(b) = c.peek()? {
             c.bump();

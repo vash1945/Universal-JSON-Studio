@@ -1,32 +1,21 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
+import Search from './Search';
+import { call, keyText, type Seg } from './engine';
 
 const PAGE = 100;
 const ROOT = -1;
 
 type Item = { key: string | null; start: number; end: number; kind: string; preview: string; truncated: boolean };
-type Kids = { items: Item[]; more: boolean };
+type Kids = { items: Item[]; more: boolean; from: number };
 type Doc = { uri: string; name: string; lines: boolean; tree: boolean };
 type Row =
   | { id: string; depth: number; item: Item; label: string }
-  | { id: string; depth: number; more: number };
-
-async function call<T>(promise: Promise<string>): Promise<T> {
-  const r = JSON.parse(await promise);
-  if (r.failure) throw new Error(r.failure);
-  return r as T;
-}
+  | { id: string; depth: number; more: number }
+  | { id: string; depth: number; prev: number };
 
 const isBox = (i: Item) => i.kind === 'o' || i.kind === 'a';
-
-function keyText(raw: string) {
-  try {
-    return JSON.parse(raw) as string;
-  } catch {
-    return raw;
-  }
-}
 
 export default function App() {
   const [doc, setDoc] = useState<Doc | null>(null);
@@ -35,6 +24,11 @@ export default function App() {
   const [editing, setEditing] = useState<{ item: Item; value: string } | null>(null);
   const [status, setStatus] = useState('Buka file untuk mulai.');
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<'tree' | 'search'>('tree');
+  // Naik setiap isi berubah, agar hasil pencarian dihitung ulang.
+  const [version, setVersion] = useState(0);
+  const [focus, setFocus] = useState<number | null>(null);
+  const list = useRef<FlatList<Row>>(null);
   const dirty = Object.keys(drafts).length;
 
   const run = async (task: () => Promise<void>) => {
@@ -51,20 +45,48 @@ export default function App() {
   const confirm = (title: string, text: string, ok: () => void) =>
     Alert.alert(title, text, [{ text: 'Batal', style: 'cancel' }, { text: 'Ya', onPress: ok }]);
 
+  const fetchPage = (uri: string, parent: number, offset: number) =>
+    call<Omit<Kids, 'from'>>(Engine.children(uri, parent, offset, PAGE));
+
   const load = async (uri: string, parent: number, offset: number) => {
-    const page = await call<Kids>(Engine.children(uri, parent, offset, PAGE));
-    setKids((k) => ({
-      ...k,
-      [parent]: { more: page.more, items: offset ? [...(k[parent]?.items ?? []), ...page.items] : page.items },
-    }));
+    const page = await fetchPage(uri, parent, offset);
+    setKids((k) => {
+      const old = k[parent];
+      const next: Kids = !old
+        ? { ...page, from: offset }
+        : offset < old.from
+          ? { ...old, from: offset, items: [...page.items, ...old.items] }
+          : { ...old, more: page.more, items: [...old.items, ...page.items] };
+      return { ...k, [parent]: next };
+    });
   };
+
+  // Buka jalur menuju hasil pencarian, hanya memuat halaman yang dilalui.
+  const reveal = (chain: Seg[]) =>
+    run(async () => {
+      if (!doc) return;
+      const next = { ...kids };
+      let parent = ROOT;
+      for (const seg of chain) {
+        const node = next[parent];
+        if (!node || seg.index < node.from || seg.index >= node.from + node.items.length) {
+          const from = Math.floor(seg.index / PAGE) * PAGE;
+          next[parent] = { ...(await fetchPage(doc.uri, parent, from)), from };
+        }
+        parent = seg.start;
+      }
+      setKids(next);
+      setFocus(chain[chain.length - 1].start);
+      setTab('tree');
+    });
 
   const openDoc = async (uri: string, name: string) => {
     const lines = name.toLowerCase().endsWith('.jsonl');
     if (!lines && !name.toLowerCase().endsWith('.json')) throw new Error('Pilih file .json atau .jsonl');
     setKids({});
     setDrafts({});
-    setDoc(null);
+    // File yang sama: Search tetap terpasang agar kuerinya bisa diulang.
+    if (uri !== doc?.uri) setDoc(null);
     const r = await call<{ tree: boolean; errorCount: number; error: string | null; pending: boolean }>(
       Engine.open(uri, lines),
     );
@@ -74,6 +96,8 @@ export default function App() {
         (r.errorCount ? `${r.errorCount} error, pertama: ${r.error}` : `${name}: valid`),
     );
     if (r.tree) await load(uri, ROOT, 0);
+    setFocus(null);
+    setVersion((v) => v + 1);
   };
 
   const pick = () => {
@@ -90,8 +114,7 @@ export default function App() {
     confirm('Simpan ke file asli?', `${dirty} nilai diubah. Backup dibuat dulu.`, () =>
       run(async () => {
         if (!doc) return;
-        const patches = Object.entries(drafts).map(([start, d]) => `${start} ${d.end} ${d.value}`);
-        const r = await call<{ unchanged: number }>(Engine.save(doc.uri, patches.join('\n')));
+        const r = await call<{ unchanged: number }>(Engine.save(doc.uri, patches));
         await openDoc(doc.uri, doc.name);
         setStatus(`Tersimpan. ${r.unchanged} byte tak diedit terverifikasi identik. Backup dibuat.`);
       }),
@@ -143,13 +166,16 @@ export default function App() {
       return next;
     });
     setEditing(null);
+    setVersion((v) => v + 1);
   };
 
   const rows: Row[] = [];
   const walk = (parent: number, depth: number) => {
     const node = kids[parent];
     if (!node) return;
-    node.items.forEach((item, i) => {
+    if (node.from > 0) rows.push({ id: `prev${parent}`, depth, prev: parent });
+    node.items.forEach((item, n) => {
+      const i = node.from + n;
       const label = item.key !== null ? keyText(item.key) : parent === ROOT && !doc?.lines ? 'root' : `[${i}]`;
       rows.push({ id: `${item.start}`, depth, item, label });
       walk(item.start, depth + 1);
@@ -157,6 +183,15 @@ export default function App() {
     if (node.more) rows.push({ id: `more${parent}`, depth, more: parent });
   };
   walk(ROOT, 0);
+  const patches = Object.entries(drafts)
+    .map(([start, d]) => `${start} ${d.end} ${d.value}`)
+    .join('\n');
+
+  useEffect(() => {
+    if (focus === null || tab !== 'tree') return;
+    const index = rows.findIndex((r) => 'item' in r && r.item.start === focus);
+    if (index >= 0) setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 0.3 }), 100);
+  }, [focus, tab]);
 
   return (
     <View style={styles.screen}>
@@ -164,18 +199,41 @@ export default function App() {
         <Button title="Buka" onPress={pick} disabled={busy} />
         <Button title={`Simpan (${dirty})`} onPress={save} disabled={busy || !dirty} />
         <Button title="Pulihkan" onPress={restore} disabled={busy || !doc} />
-        <Button title="Uji 7" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
+        <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
+      </View>
+      <View style={styles.bar}>
+        <Button title="Pohon" onPress={() => setTab('tree')} disabled={tab === 'tree'} />
+        <Button title="Cari" onPress={() => setTab('search')} disabled={tab === 'search' || !doc?.tree} />
       </View>
       <Text selectable>{busy ? 'Memproses…' : status}</Text>
-      <Text style={styles.dim}>Baris dimuat: {rows.length}</Text>
+      <View style={[styles.fill, tab !== 'search' && styles.hidden]}>
+        {doc?.tree && (
+          <Search key={doc.uri} uri={doc.uri} lines={doc.lines} drafts={patches} version={version} disabled={busy} onPick={reveal} />
+        )}
+      </View>
+      <Text style={[styles.dim, tab !== 'tree' && styles.hidden]}>Baris dimuat: {rows.length}</Text>
       <FlatList
+        ref={list}
+        style={tab !== 'tree' && styles.hidden}
+        onScrollToIndexFailed={({ index, averageItemLength }) => {
+          list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+          setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 0.3 }), 200);
+        }}
         data={rows}
         keyExtractor={(r) => r.id}
         renderItem={({ item: row }) => {
           const indent = { paddingLeft: Math.min(row.depth, 12) * 14 };
+          if ('prev' in row) {
+            const from = kids[row.prev].from;
+            return (
+              <Pressable style={[styles.row, indent]} disabled={busy} onPress={() => doc && run(() => load(doc.uri, row.prev, from - PAGE))}>
+                <Text style={styles.link}>Muat {PAGE} sebelumnya…</Text>
+              </Pressable>
+            );
+          }
           if ('more' in row) {
             return (
-              <Pressable style={[styles.row, indent]} disabled={busy} onPress={() => doc && run(() => load(doc.uri, row.more, kids[row.more].items.length))}>
+              <Pressable style={[styles.row, indent]} disabled={busy} onPress={() => doc && run(() => load(doc.uri, row.more, kids[row.more].from + kids[row.more].items.length))}>
                 <Text style={styles.link}>Muat {PAGE} lagi…</Text>
               </Pressable>
             );
@@ -188,7 +246,7 @@ export default function App() {
               ? 'record rusak'
               : (draft?.value ?? item.preview) + (item.truncated ? '…' : '');
           return (
-            <Pressable style={[styles.row, indent]} onPress={() => press(item)}>
+            <Pressable style={[styles.row, indent, item.start === focus && styles.focus]} onPress={() => press(item)}>
               <Text numberOfLines={2} style={draft && styles.draft}>
                 {label}: {value}
               </Text>
@@ -224,6 +282,9 @@ const styles = StyleSheet.create({
   screen: { flex: 1, padding: 12, paddingTop: 48, paddingBottom: 32, gap: 8, backgroundColor: '#fff' },
   bar: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
   dim: { color: '#666' },
+  fill: { flex: 1 },
+  hidden: { display: 'none' },
+  focus: { backgroundColor: '#fff3c4' },
   row: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ddd' },
   link: { color: '#1565c0' },
   draft: { color: '#c65100' },
