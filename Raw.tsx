@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, FlatList, Modal, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Modal, View } from 'react-native';
+import { Button, Text, TextInput, themed } from './ui';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import { call } from './engine';
 import { highlight } from './highlight';
@@ -22,6 +23,7 @@ type Props = {
 };
 
 export default function RawView({ uri, lines, active, locked, reload, disabled, onDirty, onSaved }: Props) {
+  const styles = useStyles();
   const [win, setWin] = useState<Win | null>(null);
   const [edit, setEdit] = useState<{ start: number; end: number; text: string } | null>(null);
   const [line, setLine] = useState('');
@@ -212,22 +214,22 @@ export default function RawView({ uri, lines, active, locked, reload, disabled, 
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = themed((c) => ({
   fill: { flex: 1, gap: 6 },
   bar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 4, paddingHorizontal: 8, paddingVertical: 4, minWidth: 90, color: '#000' },
-  dim: { color: '#666' },
+  input: { borderWidth: 1, borderColor: c.line, borderRadius: 4, paddingHorizontal: 8, paddingVertical: 4, minWidth: 90, color: c.text },
+  dim: { color: c.dim },
   line: { flexDirection: 'row', gap: 8 },
-  mark: { backgroundColor: '#fff3c4' },
-  gutter: { minWidth: 48, textAlign: 'right', color: '#999', fontFamily: 'monospace' },
-  code: { flex: 1, fontFamily: 'monospace', color: '#000' },
-  key: { color: '#7b1fa2' },
-  string: { color: '#2e7d32' },
-  number: { color: '#1565c0' },
-  word: { color: '#c65100' },
-  punct: { color: '#555' },
-  plain: { color: '#000' },
-  shade: { flex: 1, justifyContent: 'center', padding: 12, backgroundColor: '#0008' },
-  dialog: { backgroundColor: '#fff', padding: 12, gap: 8, borderRadius: 8, maxHeight: '90%' },
-  editor: { borderWidth: 1, borderColor: '#999', padding: 8, height: 320, color: '#000', fontFamily: 'monospace' },
-});
+  mark: { backgroundColor: c.mark },
+  gutter: { minWidth: 48, textAlign: 'right', color: c.dim, fontFamily: 'monospace' },
+  code: { flex: 1, fontFamily: 'monospace', color: c.text },
+  key: { color: c.key },
+  string: { color: c.str },
+  number: { color: c.num },
+  word: { color: c.draft },
+  punct: { color: c.dim },
+  plain: { color: c.text },
+  shade: { flex: 1, justifyContent: 'center', padding: 12, backgroundColor: c.shade },
+  dialog: { backgroundColor: c.surface, padding: 12, gap: 8, borderRadius: 8, maxHeight: '90%' },
+  editor: { borderWidth: 1, borderColor: c.line, padding: 8, height: 320, color: c.text, fontFamily: 'monospace' },
+}));

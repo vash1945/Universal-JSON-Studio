@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, ScrollView, View, StyleSheet } from 'react-native';
+import { Button, Text, themed, Chip } from './ui';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import { call, keyText, path, type Seg } from './engine';
-import { Chip } from './Search';
 
 const PAGE = 100;
 const SLOT = 1;
@@ -23,6 +23,7 @@ type Props = {
 };
 
 export default function Collect({ uri, lines, edits, patches, reload, disabled, onEdit, onPick }: Props) {
+  const styles = useStyles();
   const [names, setNames] = useState<[string, number][]>([]);
   const [keys, setKeys] = useState<string[]>([]);
   const [order, setOrder] = useState(0);
@@ -172,12 +173,12 @@ export default function Collect({ uri, lines, edits, patches, reload, disabled, 
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = themed((c) => ({
   fill: { flex: 1, gap: 8 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   keys: { maxHeight: 130, flexGrow: 0 },
-  hit: { paddingVertical: 8, gap: 2, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ddd' },
+  hit: { paddingVertical: 8, gap: 2, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
   key: { fontWeight: 'bold' },
-  draft: { color: '#c65100' },
-  path: { color: '#1565c0', paddingVertical: 4 },
-});
+  draft: { color: c.draft },
+  path: { color: c.primary, paddingVertical: 4 },
+}));

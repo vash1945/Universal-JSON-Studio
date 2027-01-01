@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Pressable, View, StyleSheet } from 'react-native';
+import { Button, Text, TextInput, themed, Chip } from './ui';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import { call, path, type Seg } from './engine';
 
@@ -17,15 +18,8 @@ type Props = {
   onPick: (chain: Seg[]) => void;
 };
 
-export function Chip({ label, on, press }: { label: string; on: boolean; press: () => void }) {
-  return (
-    <Pressable onPress={press} style={[styles.chip, on && styles.on]}>
-      <Text style={on && styles.onText}>{label}</Text>
-    </Pressable>
-  );
-}
-
 export default function Search({ uri, lines, drafts, version, disabled, onPick }: Props) {
+  const styles = useStyles();
   const [text, setText] = useState('');
   const [inKey, setInKey] = useState(true);
   const [inValue, setInValue] = useState(true);
@@ -118,13 +112,10 @@ export default function Search({ uri, lines, drafts, version, disabled, onPick }
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = themed((c) => ({
   fill: { flex: 1, gap: 8 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 4, padding: 8, color: '#000' },
-  chip: { borderWidth: 1, borderColor: '#999', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 },
-  on: { backgroundColor: '#1565c0', borderColor: '#1565c0' },
-  onText: { color: '#fff' },
-  hit: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ddd' },
-  path: { color: '#1565c0' },
-});
+  input: { borderWidth: 1, borderColor: c.line, borderRadius: 4, padding: 8, color: c.text },
+  hit: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
+  path: { color: c.primary },
+}));

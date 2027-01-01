@@ -7,6 +7,8 @@ declare class UjsEngineModule extends NativeModule<{}> {
   children(uri: string, parent: number, offset: number, limit: number): Promise<string>;
   save(uri: string, patches: string): Promise<string>;
   restore(uri: string): Promise<string>;
+  getTheme(): string;
+  setTheme(value: string): void;
   selfTest(): Promise<string>;
   raw(uri: string, op: string, a: number, b: number, value: string): Promise<string>;
   searchStart(uri: string, query: string, inKey: boolean, inValue: boolean, types: string, drafts: string, collect: string): Promise<string>;

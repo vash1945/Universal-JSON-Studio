@@ -57,6 +57,8 @@ class UjsEngineModule : Module() {
     }
   }
 
+  private fun prefs() = context.getSharedPreferences("ujs", Context.MODE_PRIVATE)
+
   override fun definition() = ModuleDefinition {
     Name("UjsEngine")
 
@@ -129,6 +131,10 @@ class UjsEngineModule : Module() {
       if (save) requireSpace(uri)
       Native.raw(detach(uri, if (save) "rw" else "r"), workDir(uri), op, a.toLong(), b.toLong(), value)
     }
+
+    // Pilihan tema: "system", "light", atau "dark".
+    Function("getTheme") { -> prefs().getString("theme", "system") }
+    Function("setTheme") { value: String -> prefs().edit().putString("theme", value).apply() }
 
     AsyncFunction("selfTest") { ->
       Native.selfTest(File(context.cacheDir, "selftest").absolutePath)

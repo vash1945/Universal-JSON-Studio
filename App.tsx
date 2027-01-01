@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, BackHandler, StatusBar, useColorScheme, FlatList, Pressable, View, StyleSheet } from 'react-native';
+import { Button, Text, TextInput, themed, ThemeContext, light, dark } from './ui';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import Collect from './Collect';
+import Editor from './Editor';
 import RawView from './Raw';
 import Search from './Search';
 import Table from './Table';
@@ -20,7 +22,34 @@ type Row =
 
 const isBox = (i: Item) => i.kind === 'o' || i.kind === 'a';
 
+const MODES = ['system', 'light', 'dark'] as const;
+type Mode = (typeof MODES)[number];
+const MODE_LABEL: Record<Mode, string> = { system: 'Sistem', light: 'Terang', dark: 'Gelap' };
+
 export default function App() {
+  const system = useColorScheme();
+  const [mode, setMode] = useState<Mode>(() => {
+    const saved = Engine.getTheme() as Mode;
+    return MODES.includes(saved) ? saved : 'system';
+  });
+  const isDark = mode === 'system' ? system === 'dark' : mode === 'dark';
+  const colors = isDark ? dark : light;
+  const cycleTheme = () => {
+    const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+    Engine.setTheme(next);
+    setMode(next);
+  };
+
+  return (
+    <ThemeContext.Provider value={colors}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+      <Main themeLabel={MODE_LABEL[mode]} onTheme={cycleTheme} />
+    </ThemeContext.Provider>
+  );
+}
+
+function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void }) {
+  const styles = useStyles();
   const [doc, setDoc] = useState<Doc | null>(null);
   const [kids, setKids] = useState<Record<number, Kids>>({});
   const [drafts, setDrafts] = useState<Record<number, { end: number; value: string }>>({});
@@ -37,6 +66,18 @@ export default function App() {
   const [table, setTable] = useState<Seg[] | null>(null);
   const [rawDirty, setRawDirty] = useState(false);
   const dirty = Object.keys(drafts).length;
+
+  // Tombol kembali Android: jangan buang draft tanpa bertanya.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (editing) setEditing(null);
+      else if (tab !== 'tree' && doc?.tree) setTab('tree');
+      else if (dirty || rawDirty) confirm('Keluar dan buang draft?', 'Ada perubahan yang belum disimpan.', () => BackHandler.exitApp());
+      else return false;
+      return true;
+    });
+    return () => sub.remove();
+  });
 
   const run = async (task: () => Promise<void>) => {
     setBusy(true);
@@ -166,18 +207,7 @@ export default function App() {
     }
   };
 
-  const apply = () => {
-    if (!editing) return;
-    const { item } = editing;
-    const value = editing.value.trim();
-    try {
-      // Hanya untuk validasi; teks yang diketik disimpan apa adanya.
-      const parsed = JSON.parse(value);
-      if ((parsed !== null && typeof parsed === 'object') || /[\r\n]/.test(value)) throw new Error();
-    } catch {
-      Alert.alert('Tidak valid', 'Isi satu nilai JSON: "teks", angka, true, false, atau null.');
-      return;
-    }
+  const apply = (item: Item, value: string) => {
     setDrafts((d) => {
       const next = { ...d };
       if (value === item.preview) delete next[item.start];
@@ -219,6 +249,7 @@ export default function App() {
         <Button title="Buka" onPress={pick} disabled={busy} />
         <Button title={`Simpan (${dirty})`} onPress={save} disabled={busy || !dirty || rawDirty} />
         <Button title="Pulihkan" onPress={restore} disabled={busy || !doc} />
+        <Button title={themeLabel} onPress={onTheme} />
         <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
       </View>
       <View style={styles.bar}>
@@ -312,41 +343,21 @@ export default function App() {
           );
         }}
       />
-      <Modal visible={!!editing} transparent onRequestClose={() => setEditing(null)}>
-        <View style={styles.shade}>
-          <View style={styles.dialog}>
-            <Text>Nilai JSON (teks pakai tanda kutip)</Text>
-            <TextInput
-              style={styles.input}
-              multiline
-              autoFocus
-              autoCapitalize="none"
-              autoCorrect={false}
-              value={editing?.value ?? ''}
-              onChangeText={(value) => setEditing((e) => e && { ...e, value })}
-            />
-            <View style={styles.bar}>
-              <Button title="Batal" onPress={() => setEditing(null)} />
-              <Button title="Terapkan" onPress={apply} />
-            </View>
-          </View>
-        </View>
-      </Modal>
+      {editing && (
+        <Editor raw={editing.value} onCancel={() => setEditing(null)} onApply={(value) => apply(editing.item, value)} />
+      )}
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  screen: { flex: 1, padding: 12, paddingTop: 48, paddingBottom: 32, gap: 8, backgroundColor: '#fff' },
+const useStyles = themed((c) => ({
+  screen: { flex: 1, padding: 12, paddingTop: 48, paddingBottom: 32, gap: 8, backgroundColor: c.bg },
   bar: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
-  dim: { color: '#666' },
+  dim: { color: c.dim },
   fill: { flex: 1 },
   hidden: { display: 'none' },
-  focus: { backgroundColor: '#fff3c4' },
-  row: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ddd' },
-  link: { color: '#1565c0' },
-  draft: { color: '#c65100' },
-  shade: { flex: 1, justifyContent: 'center', padding: 24, backgroundColor: '#0008' },
-  dialog: { backgroundColor: '#fff', padding: 16, gap: 12, borderRadius: 8 },
-  input: { borderWidth: 1, borderColor: '#999', padding: 8, maxHeight: 200, color: '#000' },
-});
+  focus: { backgroundColor: c.mark },
+  row: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
+  link: { color: c.primary },
+  draft: { color: c.draft },
+}));

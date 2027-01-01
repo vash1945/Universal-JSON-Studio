@@ -1,27 +1,21 @@
-# Universal JSON Studio: Fase 1, irisan 5 (Raw JSON)
+# Universal JSON Studio: Fase 1, irisan 6 (editor per tipe, tema, peringatan keluar)
 
-Build: push ke GitHub, workflow "Android APK (spike)", unduh APK (arm64).
+Build: push ke branch main. android.yml mengirim APK ke Telegram.
 
 ## Uji di HP
-Tombol "Uji": 16 pemeriksaan core harus LOLOS. Lalu di tab Raw:
+Tombol "Uji": 16 pemeriksaan core harus tetap LOLOS. Lalu:
 
 | Kriteria | Cara |
 |---|---|
-| File besar / satu baris | Buka file minified besar, gulir, tekan > dan < |
-| Highlight dan nomor baris | Periksa di batas potongan, termasuk string panjang |
-| Cari teks | Cari teks yang ada jauh di file; "Lagi"; "Batal" |
-| Ke baris | Nomor baris besar, dan nomor di luar file |
-| File kecil (<= 100 KB) | "Edit" membuka seluruh file sebagai teks |
-| File besar | "Edit" hanya potongan yang tampil |
-| Undo/Redo | Dua edit di potongan berbeda, Undo, Redo |
-| Validasi | Hapus satu kurung, Simpan: ditolak, "Ke lokasi error" |
-| Byte asli + backup | Simpan edit valid; bandingkan dengan salinan awal; Pulihkan |
-| .json rusak | Dibuka langsung di Raw, bisa diperbaiki lalu disimpan |
+| Editor String | Ketik baris baru dan tanda kutip tanpa escape, Simpan, cek di Raw |
+| Editor Number | 9007199254740993 tersimpan utuh; "01" dan "1." ditolak |
+| Editor Boolean / Null | Toggle; ganti tipe dari angka ke null dan sebaliknya |
+| String tak diubah | Buka nilai ber-escape, Terapkan tanpa mengubah: "Simpan (0)" |
+| Tema | Tombol tema: Sistem, Terang, Gelap; tetap tersimpan setelah aplikasi dibuka ulang |
+| Tema gelap | Periksa Pohon, Cari, Koleksi, Tabel, Raw, dan dialog: semua terbaca |
+| Keluar | Dengan draft, tekan Kembali: muncul konfirmasi |
 
-## Perilaku dan batasan
-- Potongan +-4 KB, dipotong setelah newline atau koma.
-- Cari teks: substring pada teks mentah, huruf besar ASCII tak dibedakan.
-- .jsonl: simpan ditolak bila edit menghasilkan atau menyentuh record rusak;
-  record rusak lama yang tidak disentuh dibiarkan.
-- Draft Raw dan draft Pohon/Tabel/Koleksi tidak bisa aktif bersamaan.
-- Draft dan riwayat Undo hanya di memori; hilang setelah simpan atau aplikasi ditutup.
+## Batasan
+- Editor per tipe hanya untuk nilai skalar. Object/Array diedit lewat Raw.
+- Draft hanya bertahan selama sesi aplikasi.
+- Peringatan keluar tidak mencakup aplikasi yang ditutup paksa dari daftar aplikasi.

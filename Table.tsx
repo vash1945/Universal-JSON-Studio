@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, ScrollView, View, StyleSheet } from 'react-native';
+import { Button, Text, themed, Chip } from './ui';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import { call, path, type Seg } from './engine';
-import { Chip } from './Search';
 import { buildTable, type Item, type Row } from './table';
 
 const ROWS = 50;
@@ -27,6 +27,7 @@ const children = (uri: string, parent: number, offset: number, limit: number) =>
   call<Kids>(Engine.children(uri, parent, offset, limit));
 
 export default function Table({ uri, lines, target, edits, reload, disabled, onEdit, onPick }: Props) {
+  const styles = useStyles();
   const [rows, setRows] = useState<Row[]>([]);
   const [chain, setChain] = useState<Seg[]>([]);
   const [offset, setOffset] = useState(0);
@@ -162,15 +163,15 @@ export default function Table({ uri, lines, target, edits, reload, disabled, onE
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = themed((c) => ({
   fill: { flex: 1, gap: 8 },
   bar: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   columns: { flexGrow: 0 },
-  row: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ccc' },
-  cell: { padding: 8, borderRightWidth: StyleSheet.hairlineWidth, borderColor: '#ccc' },
+  row: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
+  cell: { padding: 8, borderRightWidth: StyleSheet.hairlineWidth, borderColor: c.line },
   number: { width: 64 },
-  head: { fontWeight: 'bold', backgroundColor: '#eee' },
-  empty: { color: '#aaa' },
-  draft: { color: '#c65100' },
-  link: { color: '#1565c0' },
-});
+  head: { fontWeight: 'bold', backgroundColor: c.surface },
+  empty: { color: c.dim },
+  draft: { color: c.draft },
+  link: { color: c.primary },
+}));
