@@ -1,21 +1,27 @@
-# Universal JSON Studio: Fase 1, irisan 4 (Table View)
+# Universal JSON Studio: Fase 1, irisan 5 (Raw JSON)
 
 Build: push ke GitHub, workflow "Android APK (spike)", unduh APK (arm64).
 
 ## Uji di HP
-Tombol "Uji" (13 pemeriksaan core, tidak berubah) harus tetap LOLOS. Lalu di Table View:
+Tombol "Uji": 16 pemeriksaan core harus LOLOS. Lalu di tab Raw:
 
 | Kriteria | Cara |
 |---|---|
-| Buka | Tekan lama array of object di Pohon; .jsonl: tab Tabel langsung berisi record |
-| Data tak seragam | [{"a":1},{"b":2},3,[4,5],{"a":6,"a":7}]: semua nilai tampil (kolom a, b, (nilai), [0], [1], a (2)) |
-| Kolom | Sembunyikan/tampilkan kolom, ubah lebar |
-| Halaman | Tombol > dan < pada array > 50 elemen |
-| Edit | Ketuk sel, Simpan: tabel tetap di halaman yang sama, hanya sel itu berubah |
-| Edit di luar tabel | Panjangkan nilai sebelum array, Simpan: tabel tetap menunjuk array yang sama |
-| Lokasi | Ketuk nomor baris atau sel { } / [ ]: Pohon terbuka di sana |
+| File besar / satu baris | Buka file minified besar, gulir, tekan > dan < |
+| Highlight dan nomor baris | Periksa di batas potongan, termasuk string panjang |
+| Cari teks | Cari teks yang ada jauh di file; "Lagi"; "Batal" |
+| Ke baris | Nomor baris besar, dan nomor di luar file |
+| File kecil (<= 100 KB) | "Edit" membuka seluruh file sebagai teks |
+| File besar | "Edit" hanya potongan yang tampil |
+| Undo/Redo | Dua edit di potongan berbeda, Undo, Redo |
+| Validasi | Hapus satu kurung, Simpan: ditolak, "Ke lokasi error" |
+| Byte asli + backup | Simpan edit valid; bandingkan dengan salinan awal; Pulihkan |
+| .json rusak | Dibuka langsung di Raw, bisa diperbaiki lalu disimpan |
 
-## Perilaku
-- Kolom dihitung dari 50 baris di halaman itu, bisa berbeda antarhalaman.
-- Lebih dari 600 anggota per baris: ditandai "…", lihat sisanya di Pohon.
-- Key/nilai rusak pada .jsonl tampil sebagai "record rusak".
+## Perilaku dan batasan
+- Potongan +-4 KB, dipotong setelah newline atau koma.
+- Cari teks: substring pada teks mentah, huruf besar ASCII tak dibedakan.
+- .jsonl: simpan ditolak bila edit menghasilkan atau menyentuh record rusak;
+  record rusak lama yang tidak disentuh dibiarkan.
+- Draft Raw dan draft Pohon/Tabel/Koleksi tidak bisa aktif bersamaan.
+- Draft dan riwayat Undo hanya di memori; hilang setelah simpan atau aplikasi ditutup.

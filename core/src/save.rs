@@ -112,6 +112,32 @@ pub struct Saved {
 
 /// `file` dibuka baca-tulis. `expected` = hash saat file dibuka.
 pub fn save(file: &mut File, dir: &Path, format: Format, patches: &[Patch], expected: u64) -> io::Result<Saved> {
+    commit(
+        file,
+        dir,
+        expected,
+        patches,
+        |src, out| apply_patches(src, out, format, patches),
+        |src, tmp| {
+            let before = scan(rewound(src)?, format, u64::MAX)?;
+            let after = scan(File::open(tmp)?, format, u64::MAX)?;
+            if after.error_count > before.error_count || after.records != before.records {
+                return Err(fail("hasil tidak valid; dibatalkan"));
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Urutan aman bersama: draft, validasi, cocokkan byte, backup, jurnal, tulis.
+pub(crate) fn commit(
+    file: &mut File,
+    dir: &Path,
+    expected: u64,
+    patches: &[Patch],
+    write: impl FnOnce(&mut File, &mut BufWriter<File>) -> io::Result<()>,
+    check: impl FnOnce(&mut File, &Path) -> io::Result<()>,
+) -> io::Result<Saved> {
     fs::create_dir_all(dir)?;
     if pending(dir) {
         return Err(fail("ada penyimpanan yang terputus; pulihkan dulu"));
@@ -121,13 +147,9 @@ pub fn save(file: &mut File, dir: &Path, format: Format, patches: &[Patch], expe
     }
     let tmp = dir.join("draft.tmp");
     let mut w = BufWriter::new(File::create(&tmp)?);
-    apply_patches(file, &mut w, format, patches)?;
+    write(file, &mut w)?;
     w.flush()?;
-    let before = scan(rewound(file)?, format, u64::MAX)?;
-    let after = scan(File::open(&tmp)?, format, u64::MAX)?;
-    if after.error_count > before.error_count || after.records != before.records {
-        return Err(fail("hasil tidak valid; dibatalkan"));
-    }
+    check(file, &tmp)?;
     let unchanged = verify_patched(file, &mut BufReader::new(File::open(&tmp)?), patches)?;
 
     let ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());

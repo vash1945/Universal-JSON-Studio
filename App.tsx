@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import Collect from './Collect';
+import RawView from './Raw';
 import Search from './Search';
 import Table from './Table';
 import { call, keyText, type Seg } from './engine';
@@ -26,7 +27,7 @@ export default function App() {
   const [editing, setEditing] = useState<{ item: Item; value: string } | null>(null);
   const [status, setStatus] = useState('Buka file untuk mulai.');
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<'tree' | 'search' | 'collect' | 'table'>('tree');
+  const [tab, setTab] = useState<'tree' | 'search' | 'collect' | 'table' | 'raw'>('tree');
   // Naik setiap isi berubah, agar hasil pencarian dihitung ulang.
   const [version, setVersion] = useState(0);
   // Naik hanya saat file dibaca ulang (buka, simpan, pulihkan).
@@ -34,6 +35,7 @@ export default function App() {
   const [focus, setFocus] = useState<number | null>(null);
   const list = useRef<FlatList<Row>>(null);
   const [table, setTable] = useState<Seg[] | null>(null);
+  const [rawDirty, setRawDirty] = useState(false);
   const dirty = Object.keys(drafts).length;
 
   const run = async (task: () => Promise<void>) => {
@@ -90,6 +92,7 @@ export default function App() {
     if (!lines && !name.toLowerCase().endsWith('.json')) throw new Error('Pilih file .json atau .jsonl');
     setKids({});
     setDrafts({});
+    setRawDirty(false);
     // File yang sama: Search tetap terpasang agar kuerinya bisa diulang.
     if (uri !== doc?.uri) {
       setDoc(null);
@@ -105,6 +108,8 @@ export default function App() {
         (r.errorCount ? `${r.errorCount} error, pertama: ${r.error}` : `${name}: valid`),
     );
     if (r.tree) await load(uri, ROOT, 0);
+    // .json rusak: hanya Raw yang bisa dibuka (untuk diperbaiki).
+    else setTab('raw');
     setFocus(null);
     setVersion((v) => v + 1);
     setReload((v) => v + 1);
@@ -116,7 +121,7 @@ export default function App() {
         const f = await Engine.pick();
         if (f) await openDoc(f.uri, f.name);
       });
-    if (dirty) confirm('Buang draft?', `${dirty} perubahan belum disimpan.`, go);
+    if (dirty || rawDirty) confirm('Buang draft?', 'Ada perubahan yang belum disimpan.', go);
     else go();
   };
 
@@ -142,6 +147,10 @@ export default function App() {
 
   const press = (item: Item) => {
     if (busy || !doc) return;
+    if (!isBox(item) && rawDirty) {
+      setStatus('Ada draft Raw. Simpan atau buang dulu di tab Raw.');
+      return;
+    }
     if (isBox(item)) {
       if (kids[item.start]) {
         setKids((k) => {
@@ -208,7 +217,7 @@ export default function App() {
     <View style={styles.screen}>
       <View style={styles.bar}>
         <Button title="Buka" onPress={pick} disabled={busy} />
-        <Button title={`Simpan (${dirty})`} onPress={save} disabled={busy || !dirty} />
+        <Button title={`Simpan (${dirty})`} onPress={save} disabled={busy || !dirty || rawDirty} />
         <Button title="Pulihkan" onPress={restore} disabled={busy || !doc} />
         <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
       </View>
@@ -217,6 +226,7 @@ export default function App() {
         <Button title="Cari" onPress={() => setTab('search')} disabled={tab === 'search' || !doc?.tree} />
         <Button title="Koleksi" onPress={() => setTab('collect')} disabled={tab === 'collect' || !doc?.tree} />
         <Button title="Tabel" onPress={() => setTab('table')} disabled={tab === 'table' || !doc?.tree} />
+        <Button title="Raw" onPress={() => setTab('raw')} disabled={tab === 'raw' || !doc} />
       </View>
       <Text selectable>{busy ? 'Memproses…' : status}</Text>
       <View style={[styles.fill, tab !== 'search' && styles.hidden]}>
@@ -232,6 +242,26 @@ export default function App() {
       <View style={[styles.fill, tab !== 'table' && styles.hidden]}>
         {doc?.tree && (
           <Table key={doc.uri} uri={doc.uri} lines={doc.lines} target={table} edits={drafts} reload={reload} disabled={busy} onEdit={press} onPick={reveal} />
+        )}
+      </View>
+      <View style={[styles.fill, tab !== 'raw' && styles.hidden]}>
+        {doc && (
+          <RawView
+            key={doc.uri}
+            uri={doc.uri}
+            lines={doc.lines}
+            active={tab === 'raw'}
+            locked={dirty > 0}
+            reload={reload}
+            disabled={busy}
+            onDirty={setRawDirty}
+            onSaved={(message) =>
+              run(async () => {
+                await openDoc(doc.uri, doc.name);
+                setStatus(message);
+              })
+            }
+          />
         )}
       </View>
       <Text style={[styles.dim, tab !== 'tree' && styles.hidden]}>Baris dimuat: {rows.length}</Text>

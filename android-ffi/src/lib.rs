@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use ujs_core::{pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Searcher};
+use ujs_core::{pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
 
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
@@ -67,6 +67,90 @@ fn search_step(slot: i32, limit: i32) -> io::Result<String> {
         "{{\"names\":[{}],\"namesFull\":{},\"hits\":[{}],\"done\":{},\"scanned\":{},\"skipped\":{},\"peakMb\":{}}}",
         names.join(","), s.names_full, hits.join(","), s.done, s.position(), s.skipped, peak_mb()
     ))
+}
+
+static RAW: Mutex<Option<Raw>> = Mutex::new(None);
+
+/// Semua "\n" berpasangan dengan "\r" dan sebaliknya.
+fn is_crlf(b: &[u8]) -> bool {
+    let pairs = b.windows(2).filter(|w| w == b"\r\n").count();
+    pairs > 0 && pairs == b.iter().filter(|&&c| c == b'\n').count() && pairs == b.iter().filter(|&&c| c == b'\r').count()
+}
+
+fn state(raw: &Raw) -> String {
+    let (undo, redo) = raw.history();
+    format!("\"len\":{},\"undo\":{undo},\"redo\":{redo},\"dirty\":{}", raw.len(), !raw.patches().is_empty())
+}
+
+fn window(raw: &Raw, w: Window) -> String {
+    let utf8 = std::str::from_utf8(&w.bytes).is_ok();
+    let crlf = is_crlf(&w.bytes);
+    let mut shown = String::from_utf8_lossy(&w.bytes).into_owned();
+    if crlf {
+        shown = shown.replace('\r', "");
+    }
+    format!(
+        "{{\"start\":{},\"end\":{},\"line\":{},\"lineStart\":{},\"inString\":{},\"utf8\":{utf8},\"text\":{},{}}}",
+        w.start, w.end, w.line, w.line_start, w.in_string, quote(&shown), state(raw)
+    )
+}
+
+/// Satu pintu untuk semua operasi Raw JSON.
+fn raw_op(mut file: File, dir: &str, op: &str, a: u64, b: u64, text: &str) -> io::Result<String> {
+    let mut guard = RAW.lock().unwrap();
+    if op == "open" {
+        let format = if text == "jsonl" { Format::JsonLines } else { Format::Json };
+        let raw = Raw::open(&mut file, format)?;
+        let out = format!("{{{}}}", state(&raw));
+        *guard = Some(raw);
+        return Ok(out);
+    }
+    let raw = guard.as_mut().ok_or_else(|| other("buka Raw dulu"))?;
+    let f = &mut file;
+    match op {
+        // b: 0 = sejajarkan, 1 = tepat di a, 2 = seluruh file (file kecil).
+        "window" => {
+            let w = if b == 2 {
+                let bytes = raw.read(f, 0, u64::MAX)?;
+                Window { start: 0, end: bytes.len() as u64, line: 1, line_start: true, in_string: false, bytes }
+            } else {
+                let at = if b == 1 { a } else { raw.align(f, a)? };
+                raw.window(f, at)?
+            };
+            Ok(window(raw, w))
+        }
+        "line" => {
+            let at = raw.line_offset(f, a)?;
+            let w = raw.window(f, at)?;
+            Ok(window(raw, w))
+        }
+        "find" => {
+            let (found, next) = raw.find(f, text.as_bytes(), a, 8 << 20)?;
+            Ok(format!("{{\"found\":{},\"next\":{next},\"done\":{}}}", found.map_or(-1, |v| v as i64), next >= raw.len()))
+        }
+        "edit" => {
+            let old = raw.read(f, a, b - a)?;
+            let new = if is_crlf(&old) { text.replace('\r', "").replace('\n', "\r\n") } else { text.to_string() };
+            raw.edit(f, a, b, new.as_bytes())?;
+            Ok(format!("{{{}}}", state(raw)))
+        }
+        "undo" | "redo" => {
+            if op == "undo" {
+                raw.undo()
+            } else {
+                raw.redo()
+            }
+            Ok(format!("{{{}}}", state(raw)))
+        }
+        "save" => {
+            let saved = raw.save(f, Path::new(dir))?;
+            *guard = None;
+            *SESSION.lock().unwrap() = None;
+            *SEARCH.lock().unwrap() = [None, None];
+            Ok(format!("{{\"unchanged\":{}}}", saved.unchanged))
+        }
+        _ => Err(other("operasi tidak dikenal")),
+    }
 }
 
 fn quote(s: &str) -> String {
@@ -230,4 +314,15 @@ pub extern "system" fn Java_expo_modules_ujsengine_Native_searchStep<'a>(
     mut env: JNIEnv<'a>, _t: JObject<'a>, slot: jint, limit: jint,
 ) -> jstring {
     java(&mut env, reply(search_step(slot, limit)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_raw<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, dir: JString<'a>, op: JString<'a>, a: jlong, b: jlong,
+    value: JString<'a>,
+) -> jstring {
+    let file = unsafe { File::from_raw_fd(fd) };
+    let (dir, op, value) = (rust(&mut env, &dir), rust(&mut env, &op), rust(&mut env, &value));
+    let out = raw_op(file, &dir, &op, a.max(0) as u64, b.max(0) as u64, &value);
+    java(&mut env, reply(out))
 }

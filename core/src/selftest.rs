@@ -1,7 +1,7 @@
 //! Tujuh kriteria irisan pertama Fase 1. Dijalankan `cargo test` dan tombol
 //! "Uji 7 kriteria" di HP, memakai kode yang sama dengan aplikasi.
 
-use crate::{hash, restore, save, Child, Format, Hit, Index, Patch, Query, Searcher};
+use crate::{hash, restore, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -216,6 +216,105 @@ fn edit_source(dir: &Path, p: &Path, f: Format) -> io::Result<()> {
     restore(&mut file, &dir.join("work"))
 }
 
+/// Teks acuan: multi-baris atau satu baris, dengan karakter multi-byte.
+fn sample(sep: &str) -> Vec<u8> {
+    let rows: Vec<String> = (0..6000).map(|i| format!("{{\"n\":{i},\"s\":\"é😀 {{,}}\\\" x\"}}")).collect();
+    format!("[{sep}{}{sep}]", rows.join(&format!(",{sep}"))).into_bytes()
+}
+
+fn raw_view(p: &Path) -> io::Result<()> {
+    for sep in ["\n", "\r\n", ""] {
+        let model = sample(sep);
+        fs::write(p, &model)?;
+        let mut f = File::open(p)?;
+        let raw = Raw::open(&mut f, Format::Json)?;
+        let (mut at, mut seen) = (0, Vec::new());
+        while at < raw.len() {
+            let w = raw.window(&mut f, at)?;
+            ensure(!w.bytes.is_empty() && w.bytes.len() as u64 <= RAW_WINDOW, "ukuran potongan")?;
+            ensure(std::str::from_utf8(&w.bytes).is_ok(), "karakter terbelah")?;
+            let lines = model[..at as usize].iter().filter(|&&c| c == b'\n').count() as u64;
+            ensure(w.line == lines + 1, "nomor baris salah")?;
+            if !sep.is_empty() {
+                ensure(!w.in_string && w.line_start, "status potongan")?;
+            }
+            seen.extend(w.bytes);
+            at = w.end;
+        }
+        ensure(seen == model, "gabungan potongan berbeda")?;
+        if !sep.is_empty() {
+            for line in [1, 2, 3000, 6002] {
+                let at = raw.line_offset(&mut f, line)?;
+                ensure(raw.line_of(&mut f, at)? == line, "lompat baris salah")?;
+            }
+            ensure(raw.line_offset(&mut f, 99_999).is_err(), "baris di luar file")?;
+        }
+        // Teks yang melintasi batas blok baca.
+        let from = 64 * 1024 - 5;
+        let needle = model[from..from + 11].to_vec();
+        let want = model.windows(11).position(|w| w.eq_ignore_ascii_case(&needle)).unwrap() as u64;
+        ensure(raw.find(&mut f, &needle, 0, u64::MAX)?.0 == Some(want), "pencarian teks")?;
+    }
+    Ok(())
+}
+
+fn raw_edit(p: &Path) -> io::Result<()> {
+    let mut model = sample("\n");
+    fs::write(p, &model)?;
+    let mut f = File::open(p)?;
+    let mut raw = Raw::open(&mut f, Format::Json)?;
+    let mut history = vec![model.clone()];
+    let mut seed = 7u64;
+    for i in 0..40 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let a = (seed >> 16) as usize % model.len();
+        let b = (a + i % 9).min(model.len());
+        let new: &[u8] = [&b"X\nY"[..], b"", b"\"", b"123456"][i % 4];
+        if raw.edit(&mut f, a as u64, b as u64, new)? {
+            model.splice(a..b, new.iter().copied());
+            history.push(model.clone());
+        }
+        ensure(raw.read(&mut f, 0, u64::MAX)? == model, "draft berbeda")?;
+        let line = model[..a].iter().filter(|&&c| c == b'\n').count() as u64 + 1;
+        ensure(raw.line_of(&mut f, a as u64)? == line, "baris setelah edit")?;
+        let start = raw.line_offset(&mut f, line)? as usize;
+        ensure(start <= a && !model[start..a].contains(&b'\n'), "awal baris setelah edit")?;
+    }
+    for want in history.iter().rev().skip(1) {
+        raw.undo();
+        ensure(&raw.read(&mut f, 0, u64::MAX)? == want, "undo salah")?;
+    }
+    ensure(raw.patches().is_empty(), "undo penuh harus kembali asli")?;
+    for want in history.iter().skip(1) {
+        raw.redo();
+        ensure(&raw.read(&mut f, 0, u64::MAX)? == want, "redo salah")?;
+    }
+    Ok(())
+}
+
+fn raw_save(dir: &Path, p: &Path, f: Format) -> io::Result<()> {
+    let line = "{\"a\": 1 , \"b\":9007199254740993}";
+    let before = match f {
+        Format::Json => format!("[\n{line},\n{line}\n]"),
+        Format::JsonLines => format!("{line}\nrusak lama\n{line}\n"),
+    };
+    fs::write(p, &before)?;
+    let mut file = File::options().read(true).write(true).open(p)?;
+    let work = dir.join("raw-work");
+    let mut raw = Raw::open(&mut file, f)?;
+    let at = before.find('1').unwrap() as u64;
+    raw.edit(&mut file, at, at + 1, b"1 oops")?;
+    ensure(raw.save(&mut file, &work).is_err(), "draft tidak valid ikut tersimpan")?;
+    ensure(fs::read(p)? == before.as_bytes(), "file berubah walau ditolak")?;
+    raw.undo();
+    raw.edit(&mut file, at, at + 1, b"[2,\"baru\"]")?;
+    raw.save(&mut file, &work)?;
+    let want = before.replacen('1', "[2,\"baru\"]", 1);
+    ensure(fs::read(p)? == want.as_bytes(), "byte lain berubah")?;
+    restore(&mut file, &work)?;
+    ensure(fs::read(p)? == before.as_bytes(), "backup tidak identik")
+}
+
 pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
     let _ = fs::remove_dir_all(dir);
     let json = dir.join("t.json");
@@ -291,6 +390,16 @@ pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
         (
             "13 edit koleksi hanya di sumbernya",
             run(edit_source(dir, &sj, Format::Json).and_then(|_| edit_source(dir, &sl, Format::JsonLines))),
+        ),
+        ("14 raw: potongan, baris, cari", run(raw_view(&dir.join("r.json")))),
+        ("15 raw: undo/redo", run(raw_edit(&dir.join("u.json")))),
+        (
+            "16 raw: simpan aman",
+            run(raw_save(dir, &dir.join("v.json"), Format::Json)
+                .and_then(|_| {
+                    let _ = fs::remove_dir_all(dir.join("raw-work"));
+                    raw_save(dir, &dir.join("v.jsonl"), Format::JsonLines)
+                })),
         ),
     ]
 }

@@ -1,10 +1,12 @@
 //! Core Universal JSON Studio (spike Fase 0).
 
+mod raw;
 mod save;
 mod scanner;
 mod search;
 mod selftest;
 mod tree;
+pub use raw::{Raw, Window, RAW_WINDOW};
 pub use save::{hash, pending, restore, save, verify_patched, HashReader, Saved};
 pub use scanner::{Error, Kind, Scanner, Span, MAX_DEPTH, STEP};
 pub use search::{Hit, Query, Searcher, Seg};
@@ -187,6 +189,14 @@ pub fn apply_patches<R: Read + Seek, W: Write>(
             .map_err(|_| invalid("pengganti bukan nilai JSON valid"))?;
         last = p.end;
     }
+    splice(src, out, patches)
+}
+
+/// Salin sumber + patch tanpa memeriksa isi pengganti.
+pub(crate) fn splice<R: Read + Seek, W: Write>(src: &mut R, out: &mut W, patches: &[Patch]) -> io::Result<()> {
+    let len = src.seek(SeekFrom::End(0))?;
+    let mut sorted: Vec<&Patch> = patches.iter().collect();
+    sorted.sort_by_key(|p| p.start);
     src.seek(SeekFrom::Start(0))?;
     let mut pos = 0;
     for p in sorted {

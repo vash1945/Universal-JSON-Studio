@@ -24,6 +24,7 @@ object Native {
   external fun save(fd: Int, dir: String, patches: String): String
   external fun restore(fd: Int, dir: String): String
   external fun selfTest(dir: String): String
+  external fun raw(fd: Int, dir: String, op: String, a: Long, b: Long, value: String): String
   external fun searchStart(
     fd: Int, query: String, inKey: Boolean, inValue: Boolean, types: String, drafts: String,
     keys: String, sort: Int
@@ -46,6 +47,14 @@ class UjsEngineModule : Module() {
     val id = MessageDigest.getInstance("SHA-256").digest(uri.toByteArray())
       .take(8).joinToString("") { "%02x".format(it) }
     return File(context.filesDir, "work/$id").apply { mkdirs() }.absolutePath
+  }
+
+  // Perlu ruang untuk draft dan backup.
+  private fun requireSpace(uri: String) {
+    val size = context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { it.statSize } ?: 0L
+    if (context.filesDir.usableSpace < size * 2 + 50_000_000) {
+      throw CodedException("Ruang penyimpanan tidak cukup untuk backup")
+    }
   }
 
   override fun definition() = ModuleDefinition {
@@ -97,11 +106,7 @@ class UjsEngineModule : Module() {
 
     AsyncFunction("save") { uri: String, patches: String ->
       val dir = workDir(uri)
-      val size = context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { it.statSize } ?: 0L
-      // Perlu ruang untuk draft dan backup.
-      if (context.filesDir.usableSpace < size * 2 + 50_000_000) {
-        throw CodedException("Ruang penyimpanan tidak cukup untuk backup")
-      }
+      requireSpace(uri)
       Native.save(detach(uri, "rw"), dir, patches)
     }
 
@@ -118,6 +123,12 @@ class UjsEngineModule : Module() {
     }
 
     AsyncFunction("searchStep") { slot: Int, limit: Int -> Native.searchStep(slot, limit) }
+
+    AsyncFunction("raw") { uri: String, op: String, a: Double, b: Double, value: String ->
+      val save = op == "save"
+      if (save) requireSpace(uri)
+      Native.raw(detach(uri, if (save) "rw" else "r"), workDir(uri), op, a.toLong(), b.toLong(), value)
+    }
 
     AsyncFunction("selfTest") { ->
       Native.selfTest(File(context.cacheDir, "selftest").absolutePath)
