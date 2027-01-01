@@ -56,6 +56,14 @@ fn potongan_satu_byte_sama_hasilnya() {
 }
 
 #[test]
+fn tujuh_kriteria() {
+    let dir = std::env::temp_dir().join("ujs-selftest");
+    for (name, result) in selftest(&dir) {
+        assert!(result.is_ok(), "{name}: {result:?}");
+    }
+}
+
+#[test]
 fn jsonl_bukan_json() {
     let s = b"{\"a\":1}\r\n[2]\n3\n";
     let r = jsonl(s);
@@ -101,4 +109,13 @@ fn patch_ditolak() {
     assert!(patch("[1,2]", Format::Json, &[(1, 4, "0"), (3, 4, "0")]).is_err());
     assert!(patch("[1,2]", Format::Json, &[(9, 10, "0")]).is_err());
     assert!(patch("1\n", Format::JsonLines, &[(0, 1, "[\n]")]).is_err());
+}
+
+#[test]
+fn record_rusak_dan_lintas_checkpoint() {
+    let src = format!("{}{{rusak\n[1]\n", "7\n".repeat(1005));
+    let (_, ix) = Index::open(src.as_bytes(), Format::JsonLines, 64).unwrap();
+    let (page, more) = ix.children(Cursor::new(src.as_bytes()), None, 1004, 5).unwrap();
+    assert_eq!(page.iter().map(|c| c.kind).collect::<String>(), "nxa");
+    assert!(!more);
 }

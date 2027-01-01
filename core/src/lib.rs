@@ -1,13 +1,19 @@
 //! Core Universal JSON Studio (spike Fase 0).
 
+mod save;
 mod scanner;
-pub use scanner::{Error, Kind, Scanner, Span, MAX_DEPTH};
+mod selftest;
+mod tree;
+pub use save::{hash, pending, restore, save, verify_patched, HashReader, Saved};
+pub use scanner::{Error, Kind, Scanner, Span, MAX_DEPTH, STEP};
+pub use selftest::selftest;
+pub use tree::{Child, Index};
 
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 
 pub const CHUNK: usize = 64 * 1024;
 const MAX_ERRORS: usize = 100;
-const LINE_STEP: u64 = 1000;
+const LINE_STEP: u64 = STEP;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {

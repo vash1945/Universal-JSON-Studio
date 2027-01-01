@@ -23,12 +23,34 @@ pub struct Error {
 }
 
 /// Rentang byte [start, end) sebuah object/array.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     pub start: u64,
     pub end: u64,
     pub depth: u32,
     pub is_object: bool,
+    /// Jumlah anak langsung.
+    pub count: u64,
+    /// Posisi anak ke-1000, 2000, ... (object: posisi key).
+    pub checkpoints: Vec<u64>,
+}
+
+pub const STEP: u64 = 1000;
+
+struct Frame {
+    is_object: bool,
+    start: u64,
+    count: u64,
+    checkpoints: Vec<u64>,
+}
+
+impl Frame {
+    fn member(&mut self, at: u64) {
+        if self.count > 0 && self.count % STEP == 0 {
+            self.checkpoints.push(at);
+        }
+        self.count += 1;
+    }
 }
 
 pub const MAX_DEPTH: usize = 10_000;
@@ -54,7 +76,7 @@ enum State {
 
 pub struct Scanner {
     state: State,
-    stack: Vec<(bool, u64)>,
+    stack: Vec<Frame>,
     offset: u64,
     line: u64,
     line_start: u64,
@@ -132,7 +154,7 @@ impl Scanner {
         if self.stack.len() == MAX_DEPTH {
             return Err(self.error(Kind::TooDeep));
         }
-        self.stack.push((is_object, self.offset));
+        self.stack.push(Frame { is_object, start: self.offset, count: 0, checkpoints: Vec::new() });
         self.max_depth = self.max_depth.max(self.stack.len());
         self.state = if is_object { State::KeyOrClose } else { State::ValueOrClose };
         Ok(())
@@ -140,10 +162,10 @@ impl Scanner {
 
     fn close(&mut self, is_object: bool) -> Result<(), Error> {
         match self.stack.pop() {
-            Some((o, start)) if o == is_object => {
+            Some(Frame { is_object: o, start, count, checkpoints }) if o == is_object => {
                 let end = self.offset + 1;
                 if end - start >= self.min_span {
-                    self.spans.push(Span { start, end, depth: self.stack.len() as u32, is_object });
+                    self.spans.push(Span { start, end, depth: self.stack.len() as u32, is_object, count, checkpoints });
                 }
                 self.state = State::After;
                 Ok(())
@@ -161,6 +183,10 @@ impl Scanner {
                 b']' if matches!(self.state, ValueOrClose) => return self.close(false),
                 _ => {
                     self.values += 1;
+                    let at = self.offset;
+                    if let Some(f) = self.stack.last_mut().filter(|f| !f.is_object) {
+                        f.member(at);
+                    }
                     match b {
                         b'{' => return self.open(true),
                         b'[' => return self.open(false),
@@ -177,7 +203,13 @@ impl Scanner {
             },
             KeyOrClose | Key => match b {
                 _ if ws => {}
-                b'"' => self.state = Str { key: true },
+                b'"' => {
+                    let at = self.offset;
+                    if let Some(f) = self.stack.last_mut() {
+                        f.member(at);
+                    }
+                    self.state = Str { key: true };
+                }
                 b'}' if matches!(self.state, KeyOrClose) => return self.close(true),
                 _ => return Err(self.error(Kind::Unexpected)),
             },
@@ -186,7 +218,7 @@ impl Scanner {
                 b':' => self.state = Value,
                 _ => return Err(self.error(Kind::Unexpected)),
             },
-            After => match (b, self.stack.last().map(|f| f.0)) {
+            After => match (b, self.stack.last().map(|f| f.is_object)) {
                 _ if ws => {}
                 (b',', Some(true)) => self.state = Key,
                 (b',', Some(false)) => self.state = Value,

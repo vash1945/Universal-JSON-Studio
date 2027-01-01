@@ -1,24 +1,22 @@
-# Universal JSON Studio: spike Android (Fase 0)
+# Universal JSON Studio: Fase 1, irisan 1 (Tree View + edit aman)
 
-Menguji tiga hal di HP: jembatan Kotlin ke Rust, baca file lewat SAF, tulis file lewat SAF.
-UI-nya sengaja polos. Package: com.habibiedoit.jsonstudio
+Build: push ke GitHub, workflow "Android APK (spike)", unduh APK (arm64).
+Cabut APK lama dulu bila instalasi ditolak karena tanda tangan berbeda.
 
-## Build APK lewat GitHub Actions
-1. Ekstrak, jadikan isi folder ini root sebuah repo GitHub, lalu push.
-2. Buka tab Actions, workflow "Android APK (spike)".
-3. Unduh artifact universal-json-studio-apk dan pasang di HP arm64.
+## Uji di HP (pakai salinan file)
+| # | Kriteria | Cara |
+|---|---|---|
+| semua | Logika core | Tombol "Uji 7": 7 baris harus LOLOS |
+| 1 | Pagination | Buka array > 100 elemen, "Muat 100 lagi": urutan tak loncat/ganda, termasuk di nested |
+| 2 | Lazy | Buka file besar: "Baris dimuat" hanya bertambah per halaman, turun saat collapse |
+| 3, 4, 6 | Edit | Ubah satu nilai, Simpan; bandingkan dengan salinan awal: `cmp -l awal.json hasil.json` (nilai sama panjang) |
+| 5 | Backup | Tekan Pulihkan, lalu `cmp awal.json hasil.json` harus tanpa keluaran |
+| 7 | JSONL | Ubah satu record, periksa record lain |
+| Tambahan | Terputus | Paksa tutup saat menyimpan file besar, buka lagi: ikuti pesan Pulihkan |
 
-APK ditandatangani dengan debug key, hanya untuk uji.
-
-## Cara uji
-Pakai salinan file, bukan satu-satunya data Anda.
-1. "Buka file": pilih .json atau .jsonl.
-2. "Simpan salinan": pilih lokasi.
-3. Catat ms dan peakMb (puncak memori seluruh aplikasi sejak dibuka).
-
-Ulangi untuk 1 MB, 100 MB, 500 MB; penyimpanan internal, kartu SD, dan Drive.
-Buat file uji: `cargo run --release --manifest-path core/Cargo.toml -- gen d100.json 100`
-
-## Status
-Sudah diperiksa: test Rust, typecheck, expo prebuild, autolinking modul.
-Belum: kompilasi Kotlin, build Android, dan jalan di perangkat.
+## Batasan irisan ini
+- Edit hanya nilai skalar <= 200 byte; key, object, array belum bisa.
+- .json rusak tidak punya Tree View (Recovery Mode: Fase 2).
+- Backup tersimpan di penyimpanan privat aplikasi, terus bertambah, dan
+  hilang bila aplikasi dihapus atau datanya dibersihkan.
+- Draft hanya di memori.

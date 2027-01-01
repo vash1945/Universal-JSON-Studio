@@ -1,125 +1,157 @@
-//! Jembatan JNI. Kotlin menyerahkan file descriptor SAF; fungsi di sini
-//! mengambil alih kepemilikannya dan mengembalikan hasil sebagai teks JSON.
+//! Jembatan JNI. File descriptor dari Kotlin diambil alih di sini; semua hasil
+//! dikembalikan sebagai teks JSON ({"failure": "..."} bila gagal).
 
-use jni::objects::JObject;
-use jni::sys::{jboolean, jint, jstring};
+use jni::objects::{JObject, JString};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
-use std::fs::{self, File};
-use std::io::{self, BufWriter};
+use std::fs::File;
+use std::io;
 use std::os::fd::FromRawFd;
-use std::os::unix::fs::MetadataExt;
-use std::time::Instant;
-use ujs_core::{apply_patches, scan, Format};
+use std::path::Path;
+use std::sync::Mutex;
+use ujs_core::{pending, restore, save, selftest, Format, HashReader, Index, Patch};
 
-fn format(lines: bool) -> Format {
-    if lines { Format::JsonLines } else { Format::Json }
+/// Satu file terbuka pada satu waktu: (indeks, hash isi).
+static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
+
+fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out + "\""
 }
 
-fn peak_mb() -> u64 {
-    fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            let l = s.lines().find(|l| l.starts_with("VmHWM:"))?;
-            l.split_whitespace().nth(1)?.parse::<u64>().ok()
-        })
-        .map_or(0, |kb| kb / 1024)
+fn text(bytes: &[u8]) -> String {
+    quote(&String::from_utf8_lossy(bytes))
 }
 
-fn failure(e: io::Error) -> String {
-    format!("{{\"failure\":\"{}\"}}", e.to_string().replace(['"', '\\'], "'"))
+fn reply(r: io::Result<String>) -> String {
+    r.unwrap_or_else(|e| format!("{{\"failure\":{}}}", quote(&e.to_string())))
 }
 
-/// # Safety
-/// `fd` harus descriptor terbuka yang tidak dipakai pihak lain.
-pub unsafe fn scan_fd(fd: i32, lines: bool) -> String {
-    let file = File::from_raw_fd(fd);
-    let t = Instant::now();
-    match scan(file, format(lines), 64 * 1024) {
-        Ok(r) => {
-            let errors: Vec<String> = r
-                .errors
-                .iter()
-                .take(5)
-                .map(|e| format!("{{\"kind\":\"{:?}\",\"line\":{},\"column\":{}}}", e.kind, e.line, e.column))
-                .collect();
+fn other(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Other, msg.to_string())
+}
+
+fn open(file: File, lines: bool, dir: &str) -> io::Result<String> {
+    let format = if lines { Format::JsonLines } else { Format::Json };
+    let mut src = HashReader::new(file);
+    let (r, index) = Index::open(&mut src, format, 64 * 1024)?;
+    io::copy(&mut src, &mut io::sink())?;
+    // .json rusak tidak punya Tree View.
+    let tree = lines || r.is_valid();
+    *SESSION.lock().unwrap() = tree.then_some((index, src.hash));
+    let error = r.errors.first().map_or("null".into(), |e| {
+        quote(&format!("{:?} di baris {} kolom {}", e.kind, e.line, e.column))
+    });
+    Ok(format!(
+        "{{\"tree\":{tree},\"bytes\":{},\"records\":{},\"errorCount\":{},\"error\":{error},\"pending\":{}}}",
+        r.bytes, r.records, r.error_count, pending(Path::new(dir))
+    ))
+}
+
+fn children(file: File, parent: i64, offset: i64, limit: i32) -> io::Result<String> {
+    let guard = SESSION.lock().unwrap();
+    let (index, _) = guard.as_ref().ok_or_else(|| other("buka file dulu"))?;
+    let (items, more) = index.children(file, u64::try_from(parent).ok(), offset as u64, limit as usize)?;
+    let items: Vec<String> = items
+        .iter()
+        .map(|c| {
             format!(
-                "{{\"valid\":{},\"bytes\":{},\"values\":{},\"records\":{},\"errorCount\":{},\"errors\":[{}],\"ms\":{},\"peakMb\":{}}}",
-                r.is_valid(), r.bytes, r.values, r.records, r.error_count,
-                errors.join(","), t.elapsed().as_millis(), peak_mb()
+                "{{\"key\":{},\"start\":{},\"end\":{},\"kind\":\"{}\",\"preview\":{},\"truncated\":{}}}",
+                c.key.as_deref().map_or("null".into(), text),
+                c.start, c.end, c.kind, text(&c.preview), c.truncated
             )
-        }
-        Err(e) => failure(e),
-    }
+        })
+        .collect();
+    Ok(format!("{{\"items\":[{}],\"more\":{more}}}", items.join(",")))
 }
 
-/// Salin sumber ke tujuan lewat mesin patch (tanpa patch) untuk menguji tulis SAF.
-///
-/// # Safety
-/// Keduanya harus descriptor terbuka yang tidak dipakai pihak lain.
-pub unsafe fn copy_fd(src: i32, dst: i32, lines: bool) -> String {
-    let mut src = File::from_raw_fd(src);
-    let dst = File::from_raw_fd(dst);
-    let t = Instant::now();
-    let mut run = || -> io::Result<()> {
-        let (a, b) = (src.metadata()?, dst.metadata()?);
-        if (a.dev(), a.ino()) == (b.dev(), b.ino()) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "tujuan sama dengan sumber"));
-        }
-        // Dikosongkan hanya setelah dipastikan bukan file sumber.
-        dst.set_len(0)?;
-        let mut w = BufWriter::new(&dst);
-        apply_patches(&mut src, &mut w, format(lines), &[])?;
-        drop(w);
-        dst.sync_all()
-    };
-    match run() {
-        Ok(()) => format!("{{\"ms\":{},\"peakMb\":{}}}", t.elapsed().as_millis(), peak_mb()),
-        Err(e) => failure(e),
-    }
+/// `patches`: satu baris per edit, "start end nilai".
+fn parse(patches: &str) -> io::Result<Vec<Patch>> {
+    patches
+        .lines()
+        .map(|l| {
+            let mut p = l.splitn(3, ' ');
+            let mut num = || p.next().and_then(|v| v.parse().ok()).ok_or_else(|| other("patch salah"));
+            let (start, end) = (num()?, num()?);
+            let bytes = p.next().ok_or_else(|| other("patch kosong"))?.as_bytes().to_vec();
+            Ok(Patch { start, end, bytes })
+        })
+        .collect()
 }
 
-fn to_java(env: JNIEnv, s: String) -> jstring {
+fn commit(mut file: File, dir: &str, patches: &str) -> io::Result<String> {
+    let mut guard = SESSION.lock().unwrap();
+    let (index, hash) = guard.as_ref().ok_or_else(|| other("buka file dulu"))?;
+    let saved = save(&mut file, Path::new(dir), index.format, &parse(patches)?, *hash)?;
+    // Posisi byte sudah berubah: paksa buka ulang.
+    *guard = None;
+    Ok(format!("{{\"unchanged\":{}}}", saved.unchanged))
+}
+
+fn java(env: &mut JNIEnv, s: String) -> jstring {
     env.new_string(s).map_or(std::ptr::null_mut(), |v| v.into_raw())
 }
 
+fn rust(env: &mut JNIEnv, s: &JString) -> String {
+    env.get_string(s).map(Into::into).unwrap_or_default()
+}
+
+// SAFETY untuk semua from_raw_fd: Kotlin memanggil detachFd(), jadi kepemilikan pindah.
+
 #[no_mangle]
-pub extern "system" fn Java_expo_modules_ujsengine_Native_scanFd<'a>(
-    env: JNIEnv<'a>, _this: JObject<'a>, fd: jint, lines: jboolean,
+pub extern "system" fn Java_expo_modules_ujsengine_Native_open<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, lines: jboolean, dir: JString<'a>,
 ) -> jstring {
-    // SAFETY: Kotlin memanggil detachFd(), jadi kepemilikan berpindah ke sini.
-    let out = unsafe { scan_fd(fd, lines != 0) };
-    to_java(env, out)
+    let file = unsafe { File::from_raw_fd(fd) };
+    let dir = rust(&mut env, &dir);
+    java(&mut env, reply(open(file, lines != 0, &dir)))
 }
 
 #[no_mangle]
-pub extern "system" fn Java_expo_modules_ujsengine_Native_copyFd<'a>(
-    env: JNIEnv<'a>, _this: JObject<'a>, src: jint, dst: jint, lines: jboolean,
+pub extern "system" fn Java_expo_modules_ujsengine_Native_children<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, parent: jlong, offset: jlong, limit: jint,
 ) -> jstring {
-    // SAFETY: sama seperti di atas.
-    let out = unsafe { copy_fd(src, dst, lines != 0) };
-    to_java(env, out)
+    let file = unsafe { File::from_raw_fd(fd) };
+    java(&mut env, reply(children(file, parent, offset, limit)))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::fd::IntoRawFd;
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_save<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, dir: JString<'a>, patches: JString<'a>,
+) -> jstring {
+    let file = unsafe { File::from_raw_fd(fd) };
+    let (dir, patches) = (rust(&mut env, &dir), rust(&mut env, &patches));
+    java(&mut env, reply(commit(file, &dir, &patches)))
+}
 
-    fn rw(p: &std::path::Path) -> i32 {
-        File::options().read(true).write(true).open(p).unwrap().into_raw_fd()
-    }
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_restore<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, dir: JString<'a>,
+) -> jstring {
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    let dir = rust(&mut env, &dir);
+    let out = restore(&mut file, Path::new(&dir)).map(|_| "{}".to_string());
+    java(&mut env, reply(out))
+}
 
-    #[test]
-    fn scan_dan_salin() {
-        let dir = std::env::temp_dir();
-        let (a, b) = (dir.join("ujs_a.json"), dir.join("ujs_b.json"));
-        fs::write(&a, "{\"x\":[1,2]}").unwrap();
-        fs::write(&b, "isi lama yang lebih panjang").unwrap();
-        unsafe {
-            assert!(scan_fd(rw(&a), false).contains("\"valid\":true"));
-            assert!(copy_fd(rw(&a), rw(&b), false).contains("\"ms\""));
-            assert!(copy_fd(rw(&a), rw(&a), false).contains("failure"));
-        }
-        assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
-    }
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_selfTest<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, dir: JString<'a>,
+) -> jstring {
+    let dir = rust(&mut env, &dir);
+    let lines: Vec<String> = selftest(Path::new(&dir))
+        .into_iter()
+        .map(|(name, r)| match r {
+            Ok(()) => format!("LOLOS  {name}"),
+            Err(e) => format!("GAGAL  {name}: {e}"),
+        })
+        .collect();
+    java(&mut env, lines.join("\n"))
 }

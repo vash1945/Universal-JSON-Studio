@@ -1,11 +1,13 @@
 import { NativeModule, requireNativeModule } from 'expo';
 
 declare class UjsEngineModule extends NativeModule<{}> {
-  /** Mengembalikan teks JSON berisi ScanResult atau { failure }. */
-  scan(uri: string, lines: boolean): Promise<string>;
-  copy(src: string, dst: string, lines: boolean): Promise<string>;
   /** null bila dibatalkan. */
-  createDocument(name: string): Promise<string | null>;
+  pick(): Promise<{ uri: string; name: string } | null>;
+  open(uri: string, lines: boolean): Promise<string>;
+  children(uri: string, parent: number, offset: number, limit: number): Promise<string>;
+  save(uri: string, patches: string): Promise<string>;
+  restore(uri: string): Promise<string>;
+  selfTest(): Promise<string>;
 }
 
 export default requireNativeModule<UjsEngineModule>('UjsEngine');

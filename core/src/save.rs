@@ -1,0 +1,167 @@
+//! Simpan aman: temp, verifikasi byte, backup terverifikasi, jurnal, tulis.
+
+use crate::{apply_patches, scan, Format, Patch};
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+fn fail(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Other, msg.to_string())
+}
+
+/// FNV-1a; dipakai untuk mendeteksi file berubah sejak dibuka.
+pub struct HashReader<R> {
+    pub inner: R,
+    pub hash: u64,
+}
+
+impl<R: Read> HashReader<R> {
+    pub fn new(inner: R) -> Self {
+        HashReader { inner, hash: 0xcbf29ce484222325 }
+    }
+}
+
+impl<R: Read> Read for HashReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        for &b in &buf[..n] {
+            self.hash = (self.hash ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        Ok(n)
+    }
+}
+
+pub fn hash(src: impl Read) -> io::Result<u64> {
+    let mut h = HashReader::new(src);
+    io::copy(&mut h, &mut io::sink())?;
+    Ok(h.hash)
+}
+
+/// Bandingkan `n` byte (u64::MAX = sampai habis, keduanya harus habis bersamaan).
+fn same(a: &mut impl Read, b: &mut impl Read, n: u64) -> io::Result<()> {
+    let (mut x, mut y) = (vec![0; 65536], vec![0; 65536]);
+    let mut left = n;
+    while left > 0 {
+        let want = left.min(65536) as usize;
+        let got = a.read(&mut x[..want])?;
+        if got == 0 {
+            if n == u64::MAX && b.read(&mut y[..1])? == 0 {
+                return Ok(());
+            }
+            return Err(fail("verifikasi byte gagal: panjang berbeda"));
+        }
+        b.read_exact(&mut y[..got])?;
+        if x[..got] != y[..got] {
+            return Err(fail("verifikasi byte gagal: isi berbeda"));
+        }
+        left -= got as u64;
+    }
+    Ok(())
+}
+
+/// Pastikan `out` = `src` + patch, byte demi byte. Mengembalikan jumlah byte
+/// tak diedit yang terbukti identik.
+pub fn verify_patched<A: Read + Seek, B: Read>(src: &mut A, out: &mut B, patches: &[Patch]) -> io::Result<u64> {
+    let len = src.seek(SeekFrom::End(0))?;
+    src.seek(SeekFrom::Start(0))?;
+    let mut sorted: Vec<&Patch> = patches.iter().collect();
+    sorted.sort_by_key(|p| p.start);
+    let (mut pos, mut unchanged) = (0, 0);
+    for p in sorted {
+        same(src, out, p.start - pos)?;
+        unchanged += p.start - pos;
+        same(&mut p.bytes.as_slice(), out, p.bytes.len() as u64)?;
+        pos = src.seek(SeekFrom::Start(p.end))?;
+    }
+    same(src, out, u64::MAX)?;
+    Ok(unchanged + len - pos)
+}
+
+fn rewound(f: &mut File) -> io::Result<&mut File> {
+    f.seek(SeekFrom::Start(0))?;
+    Ok(f)
+}
+
+fn overwrite(target: &mut File, from: &Path) -> io::Result<()> {
+    let mut src = File::open(from)?;
+    rewound(target)?.set_len(0)?;
+    io::copy(&mut src, target)?;
+    target.sync_all()?;
+    same(rewound(target)?, &mut File::open(from)?, u64::MAX)
+}
+
+const JOURNAL: &str = "journal";
+
+/// True bila penyimpanan sebelumnya terputus.
+pub fn pending(dir: &Path) -> bool {
+    dir.join(JOURNAL).exists()
+}
+
+fn latest_backup(dir: &Path) -> io::Result<PathBuf> {
+    fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "bak"))
+        .max()
+        .ok_or_else(|| fail("belum ada backup"))
+}
+
+pub struct Saved {
+    pub backup: PathBuf,
+    pub unchanged: u64,
+}
+
+/// `file` dibuka baca-tulis. `expected` = hash saat file dibuka.
+pub fn save(file: &mut File, dir: &Path, format: Format, patches: &[Patch], expected: u64) -> io::Result<Saved> {
+    fs::create_dir_all(dir)?;
+    if pending(dir) {
+        return Err(fail("ada penyimpanan yang terputus; pulihkan dulu"));
+    }
+    if hash(rewound(file)?)? != expected {
+        return Err(fail("file berubah sejak dibuka; buka ulang"));
+    }
+    let tmp = dir.join("draft.tmp");
+    let mut w = BufWriter::new(File::create(&tmp)?);
+    apply_patches(file, &mut w, format, patches)?;
+    w.flush()?;
+    let before = scan(rewound(file)?, format, u64::MAX)?;
+    let after = scan(File::open(&tmp)?, format, u64::MAX)?;
+    if after.error_count > before.error_count || after.records != before.records {
+        return Err(fail("hasil tidak valid; dibatalkan"));
+    }
+    let unchanged = verify_patched(file, &mut BufReader::new(File::open(&tmp)?), patches)?;
+
+    let ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+    let backup = dir.join(format!("{ms:024}.bak"));
+    // Baru berakhiran .bak setelah terverifikasi, agar salinan setengah jadi tak dipakai.
+    let part = backup.with_extension("part");
+    let mut b = File::create(&part)?;
+    io::copy(rewound(file)?, &mut b)?;
+    b.sync_all()?;
+    same(rewound(file)?, &mut File::open(&part)?, u64::MAX)?;
+    fs::rename(&part, &backup)?;
+
+    let mut j = File::create(dir.join(JOURNAL))?;
+    j.write_all(backup.to_string_lossy().as_bytes())?;
+    j.sync_all()?;
+    if let Err(e) = overwrite(file, &tmp) {
+        // Coba kembalikan isi lama; jurnal tetap ada bila ini pun gagal.
+        restore(file, dir)?;
+        return Err(e);
+    }
+    fs::remove_file(dir.join(JOURNAL))?;
+    fs::remove_file(&tmp)?;
+    Ok(Saved { backup, unchanged })
+}
+
+/// Pulihkan dari backup yang dicatat jurnal, atau backup terbaru.
+pub fn restore(file: &mut File, dir: &Path) -> io::Result<()> {
+    let from = match fs::read_to_string(dir.join(JOURNAL)) {
+        Ok(path) if Path::new(&path).exists() => PathBuf::from(path),
+        _ => latest_backup(dir)?,
+    };
+    overwrite(file, &from)?;
+    if pending(dir) {
+        fs::remove_file(dir.join(JOURNAL))?;
+    }
+    Ok(())
+}
