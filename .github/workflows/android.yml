@@ -2,45 +2,130 @@ name: Android APK (spike)
 
 on:
   push:
+    branches:
+      - main
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-java@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - name: Rust
+          cache: gradle
+
+      - name: Setup Rust
         run: |
           rustup update stable
           rustup default stable
           rustup target add aarch64-linux-android
           cargo install cargo-ndk --version '^3' --locked
+
       - name: Test Rust
         run: |
           cargo test --manifest-path core/Cargo.toml
           cargo test --manifest-path android-ffi/Cargo.toml
-      - name: Build library native
+
+      - name: Build native library ARM64
         working-directory: android-ffi
         env:
           RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
-        run: cargo ndk -t arm64-v8a -o ../modules/ujs-engine/android/src/main/jniLibs build --release
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npx expo prebuild --platform android --no-install
-      - name: Build APK
+        run: |
+          cargo ndk -t arm64-v8a \
+            -o ../modules/ujs-engine/android/src/main/jniLibs \
+            build --release
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npm run typecheck
+
+      - name: Generate Android project
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build APK ARM64
         working-directory: android
-        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
-      - uses: actions/upload-artifact@v4
+        run: |
+          ./gradlew assembleRelease \
+            -PreactNativeArchitectures=arm64-v8a
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: universal-json-studio-apk
+          name: universal-json-studio-arm64-${{ github.run_number }}
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+          retention-days: 3
+
+      - name: Send APK to Telegram
+        if: success()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || 'Manual workflow dispatch' }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "Telegram secrets missing; skipping."
+            exit 0
+          fi
+
+          apk="$(find android/app/build/outputs/apk/release \
+            -maxdepth 1 -type f -name '*.apk' -print -quit)"
+
+          test -n "$apk"
+
+          subject="$(printf '%s' "$COMMIT_MESSAGE" | head -n 1 | cut -c1-200)"
+
+          caption="$(printf \
+            'Universal JSON Studio - Android ARM64\nBuild: #%s\nCommit: %s\n%s\n%s' \
+            "$RUN_NUMBER" "${COMMIT_SHA:0:7}" "$subject" "$RUN_URL")"
+
+          curl --fail --silent --show-error \
+            --form "chat_id=$TELEGRAM_CHAT_ID" \
+            --form "document=@$apk" \
+            --form "caption=$caption" \
+            "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendDocument"
+
+      - name: Notify Telegram on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            exit 0
+          fi
+
+          curl --fail --silent --show-error \
+            --form "chat_id=$TELEGRAM_CHAT_ID" \
+            --form-string "text=Universal JSON Studio build #$RUN_NUMBER failed. $RUN_URL" \
+            "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage"
