@@ -3,6 +3,7 @@ import { Alert, Button, FlatList, Modal, Pressable, StyleSheet, Text, TextInput,
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import Collect from './Collect';
 import Search from './Search';
+import Table from './Table';
 import { call, keyText, type Seg } from './engine';
 
 const PAGE = 100;
@@ -12,7 +13,7 @@ type Item = { key: string | null; start: number; end: number; kind: string; prev
 type Kids = { items: Item[]; more: boolean; from: number };
 type Doc = { uri: string; name: string; lines: boolean; tree: boolean };
 type Row =
-  | { id: string; depth: number; item: Item; label: string }
+  | { id: string; depth: number; item: Item; label: string; chain: Seg[] }
   | { id: string; depth: number; more: number }
   | { id: string; depth: number; prev: number };
 
@@ -25,13 +26,14 @@ export default function App() {
   const [editing, setEditing] = useState<{ item: Item; value: string } | null>(null);
   const [status, setStatus] = useState('Buka file untuk mulai.');
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<'tree' | 'search' | 'collect'>('tree');
+  const [tab, setTab] = useState<'tree' | 'search' | 'collect' | 'table'>('tree');
   // Naik setiap isi berubah, agar hasil pencarian dihitung ulang.
   const [version, setVersion] = useState(0);
   // Naik hanya saat file dibaca ulang (buka, simpan, pulihkan).
   const [reload, setReload] = useState(0);
   const [focus, setFocus] = useState<number | null>(null);
   const list = useRef<FlatList<Row>>(null);
+  const [table, setTable] = useState<Seg[] | null>(null);
   const dirty = Object.keys(drafts).length;
 
   const run = async (task: () => Promise<void>) => {
@@ -89,7 +91,11 @@ export default function App() {
     setKids({});
     setDrafts({});
     // File yang sama: Search tetap terpasang agar kuerinya bisa diulang.
-    if (uri !== doc?.uri) setDoc(null);
+    if (uri !== doc?.uri) {
+      setDoc(null);
+      setTable(lines ? [] : null);
+      setTab('tree');
+    }
     const r = await call<{ tree: boolean; errorCount: number; error: string | null; pending: boolean }>(
       Engine.open(uri, lines),
     );
@@ -174,19 +180,20 @@ export default function App() {
   };
 
   const rows: Row[] = [];
-  const walk = (parent: number, depth: number) => {
+  const walk = (parent: number, depth: number, above: Seg[]) => {
     const node = kids[parent];
     if (!node) return;
     if (node.from > 0) rows.push({ id: `prev${parent}`, depth, prev: parent });
     node.items.forEach((item, n) => {
       const i = node.from + n;
       const label = item.key !== null ? keyText(item.key) : parent === ROOT && !doc?.lines ? 'root' : `[${i}]`;
-      rows.push({ id: `${item.start}`, depth, item, label });
-      walk(item.start, depth + 1);
+      const chain = [...above, { start: item.start, index: i, key: item.key }];
+      rows.push({ id: `${item.start}`, depth, item, label, chain });
+      walk(item.start, depth + 1, chain);
     });
     if (node.more) rows.push({ id: `more${parent}`, depth, more: parent });
   };
-  walk(ROOT, 0);
+  walk(ROOT, 0, []);
   const patches = Object.entries(drafts)
     .map(([start, d]) => `${start} ${d.end} ${d.value}`)
     .join('\n');
@@ -209,6 +216,7 @@ export default function App() {
         <Button title="Pohon" onPress={() => setTab('tree')} disabled={tab === 'tree'} />
         <Button title="Cari" onPress={() => setTab('search')} disabled={tab === 'search' || !doc?.tree} />
         <Button title="Koleksi" onPress={() => setTab('collect')} disabled={tab === 'collect' || !doc?.tree} />
+        <Button title="Tabel" onPress={() => setTab('table')} disabled={tab === 'table' || !doc?.tree} />
       </View>
       <Text selectable>{busy ? 'Memproses…' : status}</Text>
       <View style={[styles.fill, tab !== 'search' && styles.hidden]}>
@@ -219,6 +227,11 @@ export default function App() {
       <View style={[styles.fill, tab !== 'collect' && styles.hidden]}>
         {doc?.tree && (
           <Collect key={doc.uri} uri={doc.uri} lines={doc.lines} edits={drafts} patches={patches} reload={reload} disabled={busy} onEdit={press} onPick={reveal} />
+        )}
+      </View>
+      <View style={[styles.fill, tab !== 'table' && styles.hidden]}>
+        {doc?.tree && (
+          <Table key={doc.uri} uri={doc.uri} lines={doc.lines} target={table} edits={drafts} reload={reload} disabled={busy} onEdit={press} onPick={reveal} />
         )}
       </View>
       <Text style={[styles.dim, tab !== 'tree' && styles.hidden]}>Baris dimuat: {rows.length}</Text>
@@ -256,7 +269,12 @@ export default function App() {
               ? 'record rusak'
               : (draft?.value ?? item.preview) + (item.truncated ? '…' : '');
           return (
-            <Pressable style={[styles.row, indent, item.start === focus && styles.focus]} onPress={() => press(item)}>
+            <Pressable style={[styles.row, indent, item.start === focus && styles.focus]} onPress={() => press(item)}
+              onLongPress={() => {
+                if (!isBox(item) || busy) return;
+                setTable(row.chain);
+                setTab('table');
+              }}>
               <Text numberOfLines={2} style={draft && styles.draft}>
                 {label}: {value}
               </Text>

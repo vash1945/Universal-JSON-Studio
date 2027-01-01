@@ -1,22 +1,21 @@
-# Universal JSON Studio: Fase 1, irisan 3 (Value Collection)
+# Universal JSON Studio: Fase 1, irisan 4 (Table View)
 
 Build: push ke GitHub, workflow "Android APK (spike)", unduh APK (arm64).
 
 ## Uji di HP
-Tombol "Uji" menjalankan 13 pemeriksaan core; semua harus LOLOS. Lalu manual di tab Koleksi:
+Tombol "Uji" (13 pemeriksaan core, tidak berubah) harus tetap LOLOS. Lalu di Table View:
 
 | Kriteria | Cara |
 |---|---|
-| Satu dan banyak key | Muat daftar key, pilih 1 lalu 2-3 key |
-| Pengelompokan | "Per key": semua nilai key ke-1, lalu ke-2 (urutan sesuai nomor chip) |
-| Urutan | A → Z dan Z → A, termasuk "Berikutnya" |
-| Lokasi sumber | Tiap nilai menampilkan path; ketuk path membuka Tree View |
-| Edit hanya di sumber | Ketuk nilai, ubah, Simpan; nilai kembar di lokasi lain tetap |
-| Tab tidak saling ganggu | Cari, pindah ke Koleksi, kembali, tekan "Berikutnya" |
+| Buka | Tekan lama array of object di Pohon; .jsonl: tab Tabel langsung berisi record |
+| Data tak seragam | [{"a":1},{"b":2},3,[4,5],{"a":6,"a":7}]: semua nilai tampil (kolom a, b, (nilai), [0], [1], a (2)) |
+| Kolom | Sembunyikan/tampilkan kolom, ubah lebar |
+| Halaman | Tombol > dan < pada array > 50 elemen |
+| Edit | Ketuk sel, Simpan: tabel tetap di halaman yang sama, hanya sel itu berubah |
+| Edit di luar tabel | Panjangkan nilai sebelum array, Simpan: tabel tetap menunjuk array yang sama |
+| Lokasi | Ketuk nomor baris atau sel { } / [ ]: Pohon terbuka di sana |
 
 ## Perilaku
-- Nama key harus persis (huruf besar dibedakan).
-- Urutan nilai: null, boolean, angka, string, object/array.
-- String diurutkan berdasarkan 200 byte pertama.
-- A → Z / Z → A memindai file sekali untuk SETIAP halaman, agar memori tetap kecil.
-- Nilai draft tampil berwarna; posisi urutnya baru berubah setelah dikumpulkan ulang.
+- Kolom dihitung dari 50 baris di halaman itu, bisa berbeda antarhalaman.
+- Lebih dari 600 anggota per baris: ditandai "…", lihat sisanya di Pohon.
+- Key/nilai rusak pada .jsonl tampil sebagai "record rusak".
