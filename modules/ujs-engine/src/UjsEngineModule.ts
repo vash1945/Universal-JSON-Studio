@@ -8,6 +8,7 @@ declare class UjsEngineModule extends NativeModule<{}> {
   save(uri: string, patches: string): Promise<string>;
   restore(uri: string): Promise<string>;
   freeSpace(): number;
+  library(id: string, name: string): Promise<string>;
   getTheme(): string;
   setTheme(value: string): void;
   selfTest(): Promise<string>;

@@ -26,3 +26,16 @@ Irisan belum selesai sebelum semua baris di bawah lolos di HP.
 - Backup tidak pernah dihapus otomatis.
 - Backup file lain hanya bisa dihapus dengan membuka file tersebut.
 - Rincian riwayat maksimal 200 perubahan per versi.
+
+## Semua Backup (uji sebelum Auto-save; "Uji" kini 21 baris)
+| # | Uji | Lolos bila |
+|---|---|---|
+| 12 | Buka tanpa membuka file | Daftar backup semua file: nama, lokasi, ukuran, tanggal, status |
+| 13 | Pulihkan lewat Riwayat | Isi file sama dengan versi yang dipilih |
+| 14 | Simpan pada file A, lalu hapus A lewat file manager | Status "Tidak ditemukan" (atau "Tidak bisa diakses", tergantung penyedia file); backup masih terdaftar |
+| 15 | Hapus backup yatim itu | Konfirmasi; total terpakai turun; backup file B utuh |
+| 16 | Hapus backup terakhir sebuah file | Konfirmasi khusus; Batal mempertahankan |
+| 17 | File dipindah atau diganti nama | Status bukan "Ada"; tetap bisa dikelola |
+
+Backup lama tanpa catatan sumber tampil "(nama tidak tercatat)"; buka file
+sumbernya sekali agar tercatat. Backup yatim hanya bisa dihapus, belum bisa dipulihkan.

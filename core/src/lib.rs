@@ -1,12 +1,14 @@
 //! Core Universal JSON Studio (spike Fase 0).
 
 mod history;
+mod library;
 mod raw;
 mod save;
 mod scanner;
 mod search;
 mod selftest;
 mod tree;
+pub use library::{all_backups, delete_stored, Stored};
 pub use history::{history, Change, Log, MAX_CHANGES};
 pub use raw::{Raw, Window, RAW_WINDOW};
 pub use save::{delete_backup, in_use, usage, backup, backups, restore_named, hash, pending, restore, save, verify_patched, HashReader, Saved};

@@ -1,7 +1,7 @@
 //! Tujuh kriteria irisan pertama Fase 1. Dijalankan `cargo test` dan tombol
 //! "Uji 7 kriteria" di HP, memakai kode yang sama dengan aplikasi.
 
-use crate::{delete_backup, in_use, usage, history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
+use crate::{all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -398,6 +398,40 @@ fn delete_rules(dir: &Path) -> io::Result<()> {
     ensure(backups(&work)?.len() == 2, "backup terhapus otomatis")
 }
 
+fn library(dir: &Path) -> io::Result<()> {
+    let root = dir.join("lib");
+    let (a, b) = (root.join("00000000000000aa"), root.join("00000000000000bb"));
+    let (pa, pb) = (dir.join("la.json"), dir.join("lb.json"));
+    for (work, src, text) in [(&a, &pa, "[1]"), (&b, &pb, "[22]")] {
+        fs::write(src, text)?;
+        let mut f = File::options().read(true).write(true).open(src)?;
+        backup(&mut f, work)?;
+        backup(&mut f, work)?;
+    }
+    fs::write(a.join("meta.txt"), "la.json\nUnduhan/la.json\ncontent://x")?;
+    // Sumber hilang: backup tetap terdaftar dan bisa dihapus.
+    fs::remove_file(&pa)?;
+    let list = all_backups(&root)?;
+    ensure(list.len() == 4 && usage(&root) >= 14, "daftar atau total salah")?;
+    let orphan = list.iter().find(|s| s.id.ends_with("aa")).unwrap();
+    ensure(orphan.source[0] == "la.json" && orphan.source[1] == "Unduhan/la.json", "info sumber salah")?;
+    let before = usage(&root);
+    delete_stored(&root, &orphan.id, &orphan.name)?;
+    let left = all_backups(&root)?;
+    ensure(left.len() == 3 && usage(&root) == before - orphan.size, "total tidak diperbarui")?;
+    ensure(left.iter().filter(|s| s.id.ends_with("bb")).count() == 2, "backup file lain terhapus")?;
+    ensure(fs::read(&pb)? == b"[22]", "file sumber tersentuh")?;
+    // Nama milik folder lain atau jalur liar ditolak.
+    let other = left.iter().find(|s| s.id.ends_with("bb")).unwrap();
+    ensure(delete_stored(&root, &orphan.id, &other.name).is_err(), "hapus lintas file diterima")?;
+    for id in ["..", "00000000000000aa/../00000000000000bb", ""] {
+        ensure(delete_stored(&root, id, &other.name).is_err(), "folder liar diterima")?;
+    }
+    fs::write(b.join("journal"), b.join(&other.name).to_string_lossy().as_bytes())?;
+    ensure(all_backups(&root)?.iter().any(|s| s.name == other.name && s.locked), "status Dipakai hilang")?;
+    ensure(delete_stored(&root, &other.id, &other.name).is_err(), "backup Dipakai terhapus")
+}
+
 pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
     let _ = fs::remove_dir_all(dir);
     let json = dir.join("t.json");
@@ -478,6 +512,7 @@ pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
         ("18 simpan edit object/array", run(container_edit(dir))),
         ("19 riwayat sebelum/sesudah", run(saved_history(dir))),
         ("20 hapus backup dan ruang", run(delete_rules(dir))),
+        ("21 semua backup dan yatim", run(library(dir))),
         ("14 raw: potongan, baris, cari", run(raw_view(&dir.join("r.json")))),
         ("15 raw: undo/redo", run(raw_edit(&dir.join("u.json")))),
         (

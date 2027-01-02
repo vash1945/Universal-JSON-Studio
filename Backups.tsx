@@ -10,7 +10,7 @@ type Change = { line: number; context: string; before: string; after: string; ch
 type Detail = { item: Item; total: number; changes: Change[] };
 type Props = { uri: string; lines: boolean; onClose: () => void; onRestored: () => void };
 
-const size = (n: number) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} GB` : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+export const size = (n: number) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} GB` : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 export default function Backups({ uri, lines, onClose, onRestored }: Props) {
   const [detail, setDetail] = useState<Detail | null>(null);

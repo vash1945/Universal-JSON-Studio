@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use ujs_core::{delete_backup, in_use, usage, history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
+use ujs_core::{all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
 
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
@@ -240,6 +240,24 @@ fn backup_op(mut file: File, dir: &Path, op: &str, name: &str) -> io::Result<Str
     Ok(format!("{{\"items\":[{}],\"used\":{},\"usedAll\":{all}}}", items.join(","), usage(dir)))
 }
 
+/// Daftar semua backup; `delete` = (folder, nama) dihapus dulu bila diisi.
+fn library(root: &Path, id: &str, name: &str) -> io::Result<String> {
+    if !id.is_empty() {
+        delete_stored(root, id, name)?;
+    }
+    let items: Vec<String> = all_backups(root)?
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"id\":{},\"name\":{},\"size\":{},\"time\":{},\"locked\":{},\"source\":{},\"location\":{},\"uri\":{}}}",
+                quote(&s.id), quote(&s.name), s.size, s.time_ms, s.locked,
+                quote(&s.source[0]), quote(&s.source[1]), quote(&s.source[2])
+            )
+        })
+        .collect();
+    Ok(format!("{{\"items\":[{}],\"usedAll\":{}}}", items.join(","), usage(root)))
+}
+
 fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -430,4 +448,12 @@ pub extern "system" fn Java_expo_modules_ujsengine_Native_backup<'a>(
     let file = unsafe { File::from_raw_fd(fd) };
     let (dir, op, name) = (rust(&mut env, &dir), rust(&mut env, &op), rust(&mut env, &name));
     java(&mut env, reply(backup_op(file, Path::new(&dir), &op, &name)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_library<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, root: JString<'a>, id: JString<'a>, name: JString<'a>,
+) -> jstring {
+    let (root, id, name) = (rust(&mut env, &root), rust(&mut env, &id), rust(&mut env, &name));
+    java(&mut env, reply(library(Path::new(&root), &id, &name)))
 }

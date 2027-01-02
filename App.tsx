@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, StatusBar, useColorScheme, FlatList, Pressable, View, StyleSheet } from 'react-native';
 import { Button, Text, TextInput, themed, ThemeContext, light, dark } from './ui';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
+import AllBackups from './AllBackups';
 import Backups from './Backups';
 import Collect from './Collect';
 import * as history from './drafts';
@@ -61,6 +62,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
   const drafts = changes.now;
   const [box, setBox] = useState<{ item: Item; text: string; original: string } | null>(null);
   const [showBackups, setShowBackups] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [pending, setPending] = useState(false);
   const [editing, setEditing] = useState<{ item: Item; value: string } | null>(null);
   const [status, setStatus] = useState('Buka file untuk mulai.');
@@ -300,6 +302,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
         <Button title="Buka" onPress={pick} disabled={busy} />
         <Button title={`Simpan (${dirty})`} onPress={save} disabled={busy || !dirty || rawDirty} />
         {pending && <Button title="Pulihkan" onPress={restore} disabled={busy} />}
+        <Button title="Semua Backup" onPress={() => setShowAll(true)} disabled={busy} />
         <Button title="Riwayat" onPress={() => setShowBackups(true)} disabled={busy || !doc} />
         <Button title={themeLabel} onPress={onTheme} />
         <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
@@ -404,6 +407,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
         }}
       />
       {box && <ContainerEditor text={box.text} onCancel={() => setBox(null)} onApply={applyBox} />}
+      {showAll && <AllBackups onClose={() => setShowAll(false)} />}
       {showBackups && doc && (
         <Backups
           uri={doc.uri}
