@@ -299,11 +299,8 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       <View style={styles.bar}>
         <Button title="Buka" onPress={pick} disabled={busy} />
         <Button title={`Simpan (${dirty})`} onPress={save} disabled={busy || !dirty || rawDirty} />
-        {pending ? (
-          <Button title="Pulihkan" onPress={restore} disabled={busy} />
-        ) : (
-          <Button title="Riwayat" onPress={() => setShowBackups(true)} disabled={busy || !doc} />
-        )}
+        {pending && <Button title="Pulihkan" onPress={restore} disabled={busy} />}
+        <Button title="Riwayat" onPress={() => setShowBackups(true)} disabled={busy || !doc} />
         <Button title={themeLabel} onPress={onTheme} />
         <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
       </View>

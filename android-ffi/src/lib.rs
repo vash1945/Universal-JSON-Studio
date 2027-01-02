@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use ujs_core::{history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
+use ujs_core::{delete_backup, in_use, usage, history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
 
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
@@ -221,19 +221,23 @@ fn backup_op(mut file: File, dir: &Path, op: &str, name: &str) -> io::Result<Str
     match op {
         "create" => drop(backup(&mut file, dir)?),
         "restore" => restore_named(&mut file, dir, name)?,
+        "delete" => delete_backup(dir, name)?,
         "detail" => return detail(dir, name, Format::Json),
         "detail-jsonl" => return detail(dir, name, Format::JsonLines),
         _ => {}
     }
+    let locked = in_use(dir);
     let items: Vec<String> = backups(dir)?
         .iter()
         .map(|(n, size, ms)| {
             // Jumlah perubahan; null = backup tanpa catatan.
             let total = history(dir, n).ok().flatten().map_or("null".into(), |l| l.total.to_string());
-            format!("{{\"name\":{},\"size\":{size},\"time\":{ms},\"changes\":{total}}}", quote(n))
+            format!("{{\"name\":{},\"size\":{size},\"time\":{ms},\"changes\":{total},\"locked\":{}}}", quote(n), locked.as_deref() == Some(n.as_str()))
         })
         .collect();
-    Ok(format!("{{\"items\":[{}]}}", items.join(",")))
+    // `dir` = work/<file>; induknya memuat backup semua file.
+    let all = dir.parent().map_or(0, usage);
+    Ok(format!("{{\"items\":[{}],\"used\":{},\"usedAll\":{all}}}", items.join(","), usage(dir)))
 }
 
 fn quote(s: &str) -> String {

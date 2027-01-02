@@ -9,7 +9,7 @@ mod selftest;
 mod tree;
 pub use history::{history, Change, Log, MAX_CHANGES};
 pub use raw::{Raw, Window, RAW_WINDOW};
-pub use save::{backup, backups, restore_named, hash, pending, restore, save, verify_patched, HashReader, Saved};
+pub use save::{delete_backup, in_use, usage, backup, backups, restore_named, hash, pending, restore, save, verify_patched, HashReader, Saved};
 pub use scanner::{Error, Kind, Scanner, Span, MAX_DEPTH, STEP};
 pub use search::{Hit, Query, Searcher, Seg};
 pub use selftest::selftest;

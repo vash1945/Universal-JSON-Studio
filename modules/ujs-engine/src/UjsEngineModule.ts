@@ -7,11 +7,12 @@ declare class UjsEngineModule extends NativeModule<{}> {
   children(uri: string, parent: number, offset: number, limit: number): Promise<string>;
   save(uri: string, patches: string): Promise<string>;
   restore(uri: string): Promise<string>;
+  freeSpace(): number;
   getTheme(): string;
   setTheme(value: string): void;
   selfTest(): Promise<string>;
   read(uri: string, start: number, end: number): Promise<string>;
-  backup(uri: string, op: 'list' | 'create' | 'restore' | 'detail' | 'detail-jsonl', name: string): Promise<string>;
+  backup(uri: string, op: 'list' | 'create' | 'restore' | 'delete' | 'detail' | 'detail-jsonl', name: string): Promise<string>;
   raw(uri: string, op: string, a: number, b: number, value: string): Promise<string>;
   searchStart(uri: string, query: string, inKey: boolean, inValue: boolean, types: string, drafts: string, collect: string): Promise<string>;
   searchStep(slot: number, limit: number): Promise<string>;

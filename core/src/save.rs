@@ -146,11 +146,17 @@ pub(crate) fn commit(
         return Err(fail("file berubah sejak dibuka; buka ulang"));
     }
     let tmp = dir.join("draft.tmp");
-    let mut w = BufWriter::new(File::create(&tmp)?);
-    write(file, &mut w)?;
-    w.flush()?;
-    check(file, &tmp)?;
-    let unchanged = verify_patched(file, &mut BufReader::new(File::open(&tmp)?), patches)?;
+    let prepared = (|| {
+        let mut w = BufWriter::new(File::create(&tmp)?);
+        write(file, &mut w)?;
+        w.flush()?;
+        check(file, &tmp)?;
+        verify_patched(file, &mut BufReader::new(File::open(&tmp)?), patches)
+    })();
+    if prepared.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    let unchanged = prepared?;
 
     let backup = copy_to_backup(file, dir)?;
 
@@ -226,12 +232,52 @@ pub fn restore_named(file: &mut File, dir: &Path, name: &str) -> io::Result<()> 
     fs::remove_file(dir.join(JOURNAL))
 }
 
+/// Versi yang dibutuhkan untuk memulihkan penyimpanan yang terputus.
+pub fn in_use(dir: &Path) -> Option<String> {
+    if !pending(dir) {
+        return None;
+    }
+    recovery_source(dir).ok()?.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+fn recovery_source(dir: &Path) -> io::Result<PathBuf> {
+    match fs::read_to_string(dir.join(JOURNAL)) {
+        Ok(path) if Path::new(&path).exists() => Ok(PathBuf::from(path)),
+        _ => latest_backup(dir),
+    }
+}
+
+/// Hapus satu backup atas permintaan pengguna. Satu-satunya jalan backup dihapus.
+pub fn delete_backup(dir: &Path, name: &str) -> io::Result<()> {
+    if !backups(dir)?.iter().any(|b| b.0 == name) {
+        return Err(fail("backup tidak ditemukan"));
+    }
+    if in_use(dir).as_deref() == Some(name) {
+        return Err(fail("backup ini sedang dibutuhkan untuk pemulihan"));
+    }
+    let path = dir.join(name);
+    fs::remove_file(&path)?;
+    let _ = fs::remove_file(path.with_extension("log"));
+    Ok(())
+}
+
+/// Total byte semua file di bawah `dir` (backup, catatan, dan sementara).
+pub fn usage(dir: &Path) -> u64 {
+    fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|e| match e.metadata() {
+                Ok(m) if m.is_dir() => usage(&e.path()),
+                Ok(m) => m.len(),
+                Err(_) => 0,
+            })
+            .sum()
+    })
+}
+
 /// Pulihkan dari backup yang dicatat jurnal, atau backup terbaru.
 pub fn restore(file: &mut File, dir: &Path) -> io::Result<()> {
-    let from = match fs::read_to_string(dir.join(JOURNAL)) {
-        Ok(path) if Path::new(&path).exists() => PathBuf::from(path),
-        _ => latest_backup(dir)?,
-    };
+    let from = recovery_source(dir)?;
     journal(dir, &from)?;
     overwrite(file, &from)?;
     fs::remove_file(dir.join(JOURNAL))

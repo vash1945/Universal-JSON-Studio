@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, Modal, View } from 'react-native';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
-import { plan, type Operation, type Target } from './bulk';
+import { MAX_TARGETS, plan, tooMany, type Operation, type Target } from './bulk';
 import type { Drafts } from './drafts';
 import Editor from './Editor';
 import { call, path, type Seg } from './engine';
 import { Button, Chip, Text, TextInput, themed } from './ui';
-
-const MAX = 5000;
 
 type Hit = { kind: string; original: string; truncated: boolean; end: number; chain: Seg[] };
 type Props = {
@@ -45,8 +43,8 @@ export default function Bulk({ begin, slot, lines, drafts, onApply, onClose }: P
             if (h.kind === 'o' || h.kind === 'a') continue;
             found.push({ start: h.chain[h.chain.length - 1].start, end: h.end, original: h.original, truncated: h.truncated, path: path(h.chain, lines) });
           }
-          if (found.length > MAX) {
-            return setInfo(`Lebih dari ${MAX} sasaran. Persempit pencarian atau pilih key lain.`);
+          if (tooMany(found.length)) {
+            return setInfo(`Ditolak: lebih dari ${MAX_TARGETS} sasaran, tidak ada yang diubah. Persempit pencarian atau pilih key lain.`);
           }
           done = r.done;
         }

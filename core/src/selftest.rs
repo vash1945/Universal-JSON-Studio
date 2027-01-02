@@ -1,7 +1,7 @@
 //! Tujuh kriteria irisan pertama Fase 1. Dijalankan `cargo test` dan tombol
 //! "Uji 7 kriteria" di HP, memakai kode yang sama dengan aplikasi.
 
-use crate::{history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
+use crate::{delete_backup, in_use, usage, history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -371,6 +371,33 @@ fn saved_history(dir: &Path) -> io::Result<()> {
     ensure(history(&work, &backups(&work)?[0].0)?.is_none(), "backup pemulihan tak boleh punya catatan")
 }
 
+fn delete_rules(dir: &Path) -> io::Result<()> {
+    let (p, work) = (dir.join("d.json"), dir.join("d-work"));
+    fs::write(&p, "[1]")?;
+    let mut file = File::options().read(true).write(true).open(&p)?;
+    for text in ["[1]", "[22]", "[333]"] {
+        fs::write(&p, text)?;
+        backup(&mut file, &work)?;
+    }
+    let list = backups(&work)?;
+    ensure(usage(&work) == 3 + 4 + 5, "pemakaian ruang salah")?;
+    delete_backup(&work, &list[1].0)?;
+    ensure(backups(&work)? == vec![list[0].clone(), list[2].clone()], "backup lain ikut terhapus")?;
+    // Simulasi penyimpanan terputus: versi di jurnal terkunci.
+    fs::write(work.join("journal"), work.join(&list[2].0).to_string_lossy().as_bytes())?;
+    ensure(in_use(&work) == Some(list[2].0.clone()), "versi terkunci salah")?;
+    ensure(delete_backup(&work, &list[2].0).is_err(), "backup pemulihan bisa dihapus")?;
+    restore(&mut file, &work)?;
+    ensure(fs::read(&p)? == b"[1]", "pemulihan tidak utuh")?;
+    ensure(delete_backup(&work, "../d.json").is_err() && p.exists(), "nama liar diterima")?;
+    // Gagal validasi tidak meninggalkan draft sementara.
+    let bad = Patch { start: 1, end: 2, bytes: "x".into() };
+    ensure(save(&mut file, &work, Format::Json, &[bad], hash(&b"[1]"[..])?).is_err(), "patch rusak diterima")?;
+    ensure(!work.join("draft.tmp").exists(), "draft sementara tertinggal")?;
+    // Backup terakhir hanya hilang bila pengguna memintanya.
+    ensure(backups(&work)?.len() == 2, "backup terhapus otomatis")
+}
+
 pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
     let _ = fs::remove_dir_all(dir);
     let json = dir.join("t.json");
@@ -450,6 +477,7 @@ pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
         ("17 backup manual dan pilih versi", run(manual_backup(dir))),
         ("18 simpan edit object/array", run(container_edit(dir))),
         ("19 riwayat sebelum/sesudah", run(saved_history(dir))),
+        ("20 hapus backup dan ruang", run(delete_rules(dir))),
         ("14 raw: potongan, baris, cari", run(raw_view(&dir.join("r.json")))),
         ("15 raw: undo/redo", run(raw_edit(&dir.join("u.json")))),
         (

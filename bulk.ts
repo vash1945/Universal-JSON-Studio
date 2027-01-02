@@ -5,6 +5,11 @@ export type Target = { start: number; end: number; original: string; truncated: 
 export type Operation = { kind: 'set'; value: string } | { kind: 'replace'; find: string; replacement: string };
 export type Change = { start: number; before: string; after: string };
 
+export const MAX_TARGETS = 5000;
+
+/** Di atas batas seluruh operasi ditolak, tidak pernah dipotong. */
+export const tooMany = (count: number) => count > MAX_TARGETS;
+
 /** Rencanakan perubahan massal tanpa menerapkannya. */
 export function plan(targets: Target[], drafts: Drafts, op: Operation) {
   const next: Drafts = { ...drafts };

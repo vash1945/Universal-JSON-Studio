@@ -134,6 +134,8 @@ class UjsEngineModule : Module() {
       Native.raw(detach(uri, if (save) "rw" else "r"), workDir(uri), op, a.toLong(), b.toLong(), value)
     }
 
+    Function("freeSpace") { -> context.filesDir.usableSpace.toDouble() }
+
     // Pilihan tema: "system", "light", atau "dark".
     Function("getTheme") { -> prefs().getString("theme", "system") }
     Function("setTheme") { value: String -> prefs().edit().putString("theme", value).apply() }
