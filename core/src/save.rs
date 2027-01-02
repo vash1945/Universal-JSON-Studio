@@ -1,6 +1,6 @@
 //! Simpan aman: temp, verifikasi byte, backup terverifikasi, jurnal, tulis.
 
-use crate::{apply_patches, scan, Format, Patch};
+use crate::{apply_patches, reformat, same_tokens, scan, Format, Patch};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -129,7 +129,7 @@ pub fn save(file: &mut File, dir: &Path, format: Format, patches: &[Patch], expe
     )
 }
 
-/// Urutan aman bersama: draft, validasi, cocokkan byte, backup, jurnal, tulis.
+/// Simpan berbasis patch: draft, validasi, cocokkan byte tak diedit.
 pub(crate) fn commit(
     file: &mut File,
     dir: &Path,
@@ -137,6 +137,59 @@ pub(crate) fn commit(
     patches: &[Patch],
     write: impl FnOnce(&mut File, &mut BufWriter<File>) -> io::Result<()>,
     check: impl FnOnce(&mut File, &Path) -> io::Result<()>,
+) -> io::Result<Saved> {
+    replace(file, dir, expected, |file, tmp| {
+        let mut w = BufWriter::new(File::create(tmp)?);
+        write(file, &mut w)?;
+        w.flush()?;
+        check(file, tmp)?;
+        let unchanged = verify_patched(file, &mut BufReader::new(File::open(tmp)?), patches)?;
+        Ok((unchanged, crate::history::describe(file, patches)?))
+    })
+}
+
+/// Pretty Print atau Minify seluruh file; hanya whitespace yang boleh berubah.
+/// None = file sudah dalam bentuk itu.
+pub fn format_file(file: &mut File, dir: &Path, format: Format, pretty: bool, expected: u64) -> io::Result<Option<Saved>> {
+    let lines = format == Format::JsonLines;
+    if lines && pretty {
+        return Err(fail("Pretty Print tidak berlaku untuk .jsonl (satu record per baris)"));
+    }
+    let valid = scan(rewound(file)?, format, u64::MAX)?.is_valid();
+    if !valid {
+        return Err(fail("perbaiki dulu error JSON sebelum memformat"));
+    }
+    let mut unchanged = false;
+    let result = replace(file, dir, expected, |file, tmp| {
+        reformat(rewound(file)?, &mut BufWriter::new(File::create(tmp)?), pretty, lines)?;
+        if !same_tokens(rewound(file)?, File::open(tmp)?, lines)? || !scan(File::open(tmp)?, format, u64::MAX)?.is_valid() {
+            return Err(fail("hasil format berbeda isinya; dibatalkan"));
+        }
+        if same(rewound(file)?, &mut File::open(tmp)?, u64::MAX).is_ok() {
+            unchanged = true;
+            return Err(fail("sama"));
+        }
+        let change = crate::history::Change {
+            start: 0,
+            line: 1,
+            context: Vec::new(),
+            before: b"format sebelumnya".to_vec(),
+            after: if pretty { b"Pretty Print".to_vec() } else { b"Minify".to_vec() },
+        };
+        Ok((0, crate::history::Log { total: 1, changes: vec![change] }))
+    });
+    match result {
+        Err(_) if unchanged => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+/// Urutan aman bersama: draft di file sementara, backup, jurnal, tulis, catat.
+fn replace(
+    file: &mut File,
+    dir: &Path,
+    expected: u64,
+    build: impl FnOnce(&mut File, &Path) -> io::Result<(u64, crate::history::Log)>,
 ) -> io::Result<Saved> {
     fs::create_dir_all(dir)?;
     if pending(dir) {
@@ -146,21 +199,14 @@ pub(crate) fn commit(
         return Err(fail("file berubah sejak dibuka; buka ulang"));
     }
     let tmp = dir.join("draft.tmp");
-    let prepared = (|| {
-        let mut w = BufWriter::new(File::create(&tmp)?);
-        write(file, &mut w)?;
-        w.flush()?;
-        check(file, &tmp)?;
-        verify_patched(file, &mut BufReader::new(File::open(&tmp)?), patches)
-    })();
+    let prepared = build(file, &tmp);
     if prepared.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    let unchanged = prepared?;
+    let (unchanged, log) = prepared?;
 
     let backup = copy_to_backup(file, dir)?;
 
-    let log = crate::history::describe(file, patches)?;
     journal(dir, &backup)?;
     if let Err(e) = overwrite(file, &tmp) {
         // Coba kembalikan isi lama; jurnal tetap ada bila ini pun gagal.

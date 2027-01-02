@@ -192,8 +192,14 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
     if (!doc) return;
     const opened = remember(kids);
     const r = await call<{ unchanged: number }>(Engine.save(doc.uri, patches));
-    await openDoc(doc.uri, doc.name);
-    setKids(await reopen(opened, (parent, offset, limit) => call(Engine.children(doc.uri, parent, offset, limit))));
+    try {
+      await openDoc(doc.uri, doc.name);
+      setKids(await reopen(opened, (parent, offset, limit) => call(Engine.children(doc.uri, parent, offset, limit))));
+    } catch (e) {
+      setAutoSave(false);
+      setStatus(`${label}, tetapi gagal memuat ulang: ${e instanceof Error ? e.message : String(e)}. Buka lagi file ini.`);
+      return;
+    }
     setStatus(`${label}. ${r.unchanged} byte tak diedit terverifikasi identik. Backup dibuat.`);
   };
 
@@ -216,6 +222,11 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       () => setAutoSave(true),
     );
   };
+
+  // File yang tumbuh melewati batas: matikan, draft berikutnya disimpan manual.
+  useEffect(() => {
+    if (doc && autoSave && !autoSaveAllowed(doc.bytes)) setAutoSave(false);
+  }, [doc, autoSave]);
 
   // Tunggu sampai tidak ada dialog atau proses lain; edit baru mengulang hitungan.
   const ready = autoSave && dirty > 0 && !busy && !editing && !box && !showBackups && !showAll && !rawDirty && !pending;
@@ -364,6 +375,11 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
         <Button title="Raw" onPress={() => setTab('raw')} disabled={tab === 'raw' || !doc} />
       </View>
       <Text selectable>{busy ? 'Memproses…' : status}</Text>
+      {doc && !autoSaveAllowed(doc.bytes) && (
+        <Text style={styles.dim}>
+          Auto-save tidak tersedia: file {(doc.bytes / 1048576).toFixed(1)} MB melebihi batas {AUTOSAVE_MAX / 1048576} MB. Edit dan Simpan manual tetap bisa.
+        </Text>
+      )}
       <View style={[styles.fill, tab !== 'search' && styles.hidden]}>
         {doc?.tree && (
           <Search key={doc.uri} uri={doc.uri} lines={doc.lines} drafts={patches} version={version} disabled={busy} onPick={reveal} edits={drafts} locked={rawDirty} onBulk={applyBulk} />

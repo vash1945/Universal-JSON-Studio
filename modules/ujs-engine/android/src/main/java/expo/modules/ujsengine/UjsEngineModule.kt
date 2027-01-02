@@ -181,7 +181,8 @@ class UjsEngineModule : Module() {
     AsyncFunction("searchStep") { slot: Int, limit: Int -> Native.searchStep(slot, limit) }
 
     AsyncFunction("raw") { uri: String, op: String, a: Double, b: Double, value: String ->
-      val save = op == "save"
+      // Operasi yang menulis ke file.
+      val save = op == "save" || op == "pretty" || op == "minify"
       if (save) requireSpace(uri)
       Native.raw(detach(uri, if (save) "rw" else "r"), workDir(uri), op, a.toLong(), b.toLong(), value)
     }

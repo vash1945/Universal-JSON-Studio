@@ -1,7 +1,7 @@
 //! Tujuh kriteria irisan pertama Fase 1. Dijalankan `cargo test` dan tombol
 //! "Uji 7 kriteria" di HP, memakai kode yang sama dengan aplikasi.
 
-use crate::{all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
+use crate::{format_file, all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -432,6 +432,38 @@ fn library(dir: &Path) -> io::Result<()> {
     ensure(delete_stored(&root, &other.id, &other.name).is_err(), "backup Dipakai terhapus")
 }
 
+fn formatting(dir: &Path) -> io::Result<()> {
+    let (p, work) = (dir.join("f.json"), dir.join("f-work"));
+    let original = "\u{feff}{\"z\":[ ], \"a\" : {\"s\":\"{ , : ] \\\" é\\u00e9\"},\n\"n\":[9007199254740993,1.50e+3,{}]}\n";
+    fs::write(&p, original)?;
+    let mut file = File::options().read(true).write(true).open(&p)?;
+    let mut run = |pretty: bool| -> io::Result<bool> {
+        let h = hash(File::open(&p)?)?;
+        Ok(format_file(&mut file, &work, Format::Json, pretty, h)?.is_some())
+    };
+    ensure(run(false)?, "minify tidak menulis")?;
+    let min = "\u{feff}{\"z\":[],\"a\":{\"s\":\"{ , : ] \\\" é\\u00e9\"},\"n\":[9007199254740993,1.50e+3,{}]}\n";
+    ensure(fs::read_to_string(&p)? == min, "hasil minify salah")?;
+    ensure(!run(false)?, "file yang sama ditulis ulang")?;
+    ensure(run(true)?, "pretty tidak menulis")?;
+    let pretty = fs::read_to_string(&p)?;
+    ensure(pretty.contains("\"z\": [],\n  \"a\": {\n    \"s\": ") && pretty.ends_with("{}\n  ]\n}\n"), "hasil pretty salah")?;
+    ensure(run(false)? && fs::read_to_string(&p)? == min, "bolak-balik berbeda")?;
+    // Tiga penulisan = tiga versi; yang tertua memulihkan file asli utuh.
+    let list = backups(&work)?;
+    ensure(list.len() == 3, "backup format salah")?;
+    restore_named(&mut file, &work, &list[2].0)?;
+    ensure(fs::read_to_string(&p)? == original, "format asli tidak pulih")?;
+
+    let q = dir.join("f.jsonl");
+    fs::write(&q, "{ \"a\" : 1 }\r\n[ 1, 2 ]\n")?;
+    let mut f = File::options().read(true).write(true).open(&q)?;
+    let h = hash(File::open(&q)?)?;
+    ensure(format_file(&mut f, &dir.join("fl-work"), Format::JsonLines, true, h).is_err(), "pretty .jsonl diterima")?;
+    format_file(&mut f, &dir.join("fl-work"), Format::JsonLines, false, h)?;
+    ensure(fs::read(&q)? == b"{\"a\":1}\r\n[1,2]\n", "minify .jsonl salah")
+}
+
 pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
     let _ = fs::remove_dir_all(dir);
     let json = dir.join("t.json");
@@ -513,6 +545,7 @@ pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
         ("19 riwayat sebelum/sesudah", run(saved_history(dir))),
         ("20 hapus backup dan ruang", run(delete_rules(dir))),
         ("21 semua backup dan yatim", run(library(dir))),
+        ("22 pretty print dan minify", run(formatting(dir))),
         ("14 raw: potongan, baris, cari", run(raw_view(&dir.join("r.json")))),
         ("15 raw: undo/redo", run(raw_edit(&dir.join("u.json")))),
         (

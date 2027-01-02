@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use ujs_core::{all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
+use ujs_core::{format_file, all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
 
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
@@ -141,6 +141,18 @@ fn raw_op(mut file: File, dir: &str, op: &str, a: u64, b: u64, text: &str) -> io
                 raw.redo()
             }
             Ok(format!("{{{}}}", state(raw)))
+        }
+        "pretty" | "minify" => {
+            let mut session = SESSION.lock().unwrap();
+            let (index, hash) = session.as_ref().ok_or_else(|| other("buka ulang file dulu"))?;
+            let written = format_file(f, Path::new(dir), index.format, op == "pretty", *hash)?.is_some();
+            if written {
+                // Semua posisi byte berubah.
+                *session = None;
+                *guard = None;
+                *SEARCH.lock().unwrap() = [None, None];
+            }
+            Ok(format!("{{\"written\":{written}}}"))
         }
         "save" => {
             let saved = raw.save(f, Path::new(dir))?;

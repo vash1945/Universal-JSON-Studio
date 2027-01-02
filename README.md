@@ -23,3 +23,12 @@ wajib lolos.
 - Batas 10 MB; Auto-save tidak berlaku untuk draft Raw.
 - Backup bertambah di setiap auto-save dan tidak dihapus otomatis.
 - Undo dikosongkan setelah setiap simpan.
+
+## Pretty Print dan Minify (tab Raw); "Uji" kini 22 baris
+| # | Uji | Lolos bila |
+|---|---|---|
+| 11 | Pretty lalu Minify | Konfirmasi muncul; nilai, urutan key, dan angka besar tetap |
+| 12 | Tekan Minify dua kali | Kedua kalinya tidak menulis apa pun |
+| 13 | Pulihkan lewat Riwayat | Format asli kembali persis |
+| 14 | .jsonl | Hanya ada Minify; jumlah record tetap |
+| 15 | File > 10 MB | Alasan Auto-save tidak tersedia terlihat tanpa menekan apa pun |

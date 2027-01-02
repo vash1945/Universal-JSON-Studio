@@ -142,6 +142,17 @@ export default function RawView({ uri, lines, active, locked, reload, disabled, 
       });
     });
 
+  const format = (op: 'pretty' | 'minify', label: string) =>
+    confirm(`${label} lalu simpan ke file asli? Hanya spasi dan baris yang berubah; backup dibuat dulu.`, () =>
+      run(async () => {
+        setInfo('Memformat…');
+        const r = await raw<{ written: boolean }>(op);
+        if (!r.written) return setInfo(`File sudah dalam bentuk ${label}.`);
+        setInfo('');
+        onSaved(`${label} tersimpan. Isi diverifikasi tidak berubah.`);
+      }),
+    );
+
   const rows = win ? win.text.split('\n') : [];
   if (rows.length > 1 && rows[rows.length - 1] === '') rows.pop();
 
@@ -162,6 +173,8 @@ export default function RawView({ uri, lines, active, locked, reload, disabled, 
         <Button title={`Undo ${win?.undo ?? 0}`} disabled={off || locked || !win?.undo} onPress={() => change('undo')} />
         <Button title={`Redo ${win?.redo ?? 0}`} disabled={off || locked || !win?.redo} onPress={() => change('redo')} />
         <Button title="Simpan" disabled={off || !win?.dirty} onPress={save} />
+        {!lines && <Button title="Pretty" disabled={off || !win || locked || win.dirty} onPress={() => format('pretty', 'Pretty Print')} />}
+        <Button title="Minify" disabled={off || !win || locked || win.dirty} onPress={() => format('minify', 'Minify')} />
         <Button title="Buang" disabled={off || !win?.undo} onPress={discard} />
       </View>
       {!!info && <Text selectable>{info}</Text>}
