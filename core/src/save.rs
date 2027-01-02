@@ -152,19 +152,9 @@ pub(crate) fn commit(
     check(file, &tmp)?;
     let unchanged = verify_patched(file, &mut BufReader::new(File::open(&tmp)?), patches)?;
 
-    let ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
-    let backup = dir.join(format!("{ms:024}.bak"));
-    // Baru berakhiran .bak setelah terverifikasi, agar salinan setengah jadi tak dipakai.
-    let part = backup.with_extension("part");
-    let mut b = File::create(&part)?;
-    io::copy(rewound(file)?, &mut b)?;
-    b.sync_all()?;
-    same(rewound(file)?, &mut File::open(&part)?, u64::MAX)?;
-    fs::rename(&part, &backup)?;
+    let backup = copy_to_backup(file, dir)?;
 
-    let mut j = File::create(dir.join(JOURNAL))?;
-    j.write_all(backup.to_string_lossy().as_bytes())?;
-    j.sync_all()?;
+    journal(dir, &backup)?;
     if let Err(e) = overwrite(file, &tmp) {
         // Coba kembalikan isi lama; jurnal tetap ada bila ini pun gagal.
         restore(file, dir)?;
@@ -175,15 +165,71 @@ pub(crate) fn commit(
     Ok(Saved { backup, unchanged })
 }
 
+fn journal(dir: &Path, backup: &Path) -> io::Result<()> {
+    let mut j = File::create(dir.join(JOURNAL))?;
+    j.write_all(backup.to_string_lossy().as_bytes())?;
+    j.sync_all()
+}
+
+fn copy_to_backup(file: &mut File, dir: &Path) -> io::Result<PathBuf> {
+    let ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+    let backup = dir.join(format!("{ms:024}.bak"));
+    // Baru berakhiran .bak setelah terverifikasi, agar salinan setengah jadi tak dipakai.
+    let part = backup.with_extension("part");
+    let mut b = File::create(&part)?;
+    io::copy(rewound(file)?, &mut b)?;
+    b.sync_all()?;
+    same(rewound(file)?, &mut File::open(&part)?, u64::MAX)?;
+    fs::rename(&part, &backup)?;
+    Ok(backup)
+}
+
+/// Backup manual atas isi file saat ini.
+pub fn backup(file: &mut File, dir: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    if pending(dir) {
+        return Err(fail("ada penyimpanan yang terputus; pulihkan dulu"));
+    }
+    copy_to_backup(file, dir)
+}
+
+/// (nama, ukuran, waktu dalam milidetik), terbaru dulu.
+pub fn backups(dir: &Path) -> io::Result<Vec<(String, u64, u64)>> {
+    let mut out = Vec::new();
+    if dir.exists() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(ns) = name.strip_suffix(".bak").and_then(|n| n.parse::<u128>().ok()) {
+                out.push((name, entry.metadata()?.len(), (ns / 1_000_000) as u64));
+            }
+        }
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(out)
+}
+
+/// Pulihkan versi pilihan. Isi sekarang dibackup dulu agar tidak hilang.
+pub fn restore_named(file: &mut File, dir: &Path, name: &str) -> io::Result<()> {
+    if !backups(dir)?.iter().any(|b| b.0 == name) {
+        return Err(fail("backup tidak ditemukan"));
+    }
+    let from = dir.join(name);
+    if !pending(dir) {
+        copy_to_backup(file, dir)?;
+    }
+    journal(dir, &from)?;
+    overwrite(file, &from)?;
+    fs::remove_file(dir.join(JOURNAL))
+}
+
 /// Pulihkan dari backup yang dicatat jurnal, atau backup terbaru.
 pub fn restore(file: &mut File, dir: &Path) -> io::Result<()> {
     let from = match fs::read_to_string(dir.join(JOURNAL)) {
         Ok(path) if Path::new(&path).exists() => PathBuf::from(path),
         _ => latest_backup(dir)?,
     };
+    journal(dir, &from)?;
     overwrite(file, &from)?;
-    if pending(dir) {
-        fs::remove_file(dir.join(JOURNAL))?;
-    }
-    Ok(())
+    fs::remove_file(dir.join(JOURNAL))
 }

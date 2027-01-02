@@ -24,6 +24,8 @@ object Native {
   external fun save(fd: Int, dir: String, patches: String): String
   external fun restore(fd: Int, dir: String): String
   external fun selfTest(dir: String): String
+  external fun read(fd: Int, start: Long, end: Long): String
+  external fun backup(fd: Int, dir: String, op: String, name: String): String
   external fun raw(fd: Int, dir: String, op: String, a: Long, b: Long, value: String): String
   external fun searchStart(
     fd: Int, query: String, inKey: Boolean, inValue: Boolean, types: String, drafts: String,
@@ -135,6 +137,15 @@ class UjsEngineModule : Module() {
     // Pilihan tema: "system", "light", atau "dark".
     Function("getTheme") { -> prefs().getString("theme", "system") }
     Function("setTheme") { value: String -> prefs().edit().putString("theme", value).apply() }
+
+    AsyncFunction("read") { uri: String, start: Double, end: Double ->
+      Native.read(detach(uri, "r"), start.toLong(), end.toLong())
+    }
+
+    AsyncFunction("backup") { uri: String, op: String, name: String ->
+      if (op != "list") requireSpace(uri)
+      Native.backup(detach(uri, if (op == "restore") "rw" else "r"), workDir(uri), op, name)
+    }
 
     AsyncFunction("selfTest") { ->
       Native.selfTest(File(context.cacheDir, "selftest").absolutePath)

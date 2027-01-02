@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, StatusBar, useColorScheme, FlatList, Pressable, View, StyleSheet } from 'react-native';
 import { Button, Text, TextInput, themed, ThemeContext, light, dark } from './ui';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
+import Backups from './Backups';
 import Collect from './Collect';
+import ContainerEditor from './ContainerEditor';
 import Editor from './Editor';
 import RawView from './Raw';
 import Search from './Search';
@@ -10,6 +12,8 @@ import Table from './Table';
 import { call, keyText, type Seg } from './engine';
 
 const PAGE = 100;
+/** Object/Array lebih besar dari ini diedit lewat Raw. */
+const BOX_MAX = 16 * 1024;
 const ROOT = -1;
 
 type Item = { key: string | null; start: number; end: number; kind: string; preview: string; truncated: boolean };
@@ -52,7 +56,10 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
   const styles = useStyles();
   const [doc, setDoc] = useState<Doc | null>(null);
   const [kids, setKids] = useState<Record<number, Kids>>({});
-  const [drafts, setDrafts] = useState<Record<number, { end: number; value: string }>>({});
+  const [drafts, setDrafts] = useState<Record<number, { end: number; value: string; box?: boolean }>>({});
+  const [box, setBox] = useState<{ item: Item; text: string; original: string } | null>(null);
+  const [showBackups, setShowBackups] = useState(false);
+  const [pending, setPending] = useState(false);
   const [editing, setEditing] = useState<{ item: Item; value: string } | null>(null);
   const [status, setStatus] = useState('Buka file untuk mulai.');
   const [busy, setBusy] = useState(false);
@@ -66,6 +73,9 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
   const [table, setTable] = useState<Seg[] | null>(null);
   const [rawDirty, setRawDirty] = useState(false);
   const dirty = Object.keys(drafts).length;
+  const boxDraft = Object.values(drafts).some((d) => d.box);
+  /** True bila posisi berada di dalam object/array yang sudah punya draft. */
+  const covered = (start: number) => Object.entries(drafts).some(([s, d]) => d.box && start > Number(s) && start < d.end);
 
   // Tombol kembali Android: jangan buang draft tanpa bertanya.
   useEffect(() => {
@@ -133,6 +143,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
     if (!lines && !name.toLowerCase().endsWith('.json')) throw new Error('Pilih file .json atau .jsonl');
     setKids({});
     setDrafts({});
+    setBox(null);
     setRawDirty(false);
     // File yang sama: Search tetap terpasang agar kuerinya bisa diulang.
     if (uri !== doc?.uri) {
@@ -144,6 +155,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       Engine.open(uri, lines),
     );
     setDoc({ uri, name, lines, tree: r.tree });
+    setPending(r.pending);
     setStatus(
       (r.pending ? 'PENYIMPANAN TERAKHIR TERPUTUS. Tekan Pulihkan.\n' : '') +
         (r.errorCount ? `${r.errorCount} error, pertama: ${r.error}` : `${name}: valid`),
@@ -177,7 +189,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
     );
 
   const restore = () =>
-    confirm('Pulihkan backup terakhir?', 'Isi file sekarang akan diganti.', () =>
+    confirm('Pulihkan penyimpanan yang terputus?', 'Isi file diganti dengan backup terakhir.', () =>
       run(async () => {
         if (!doc) return;
         await call(Engine.restore(doc.uri));
@@ -186,13 +198,46 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       }),
     );
 
+  const openBox = (item: Item) => {
+    if (busy || !doc) return;
+    if (rawDirty) return setStatus('Ada draft Raw. Simpan atau buang dulu di tab Raw.');
+    if (covered(item.start)) return setStatus('Bagian ini ada di dalam object/array yang belum disimpan.');
+    if (Object.keys(drafts).some((s) => Number(s) > item.start && Number(s) < item.end)) {
+      return setStatus('Ada draft di dalamnya. Simpan dulu.');
+    }
+    if (item.end - item.start > BOX_MAX) return setStatus('Terlalu besar untuk editor ini (maks. 16 KB). Pakai tab Raw.');
+    run(async () => {
+      const { text } = await call<{ text: string }>(Engine.read(doc.uri, item.start, item.end));
+      setBox({ item, original: text, text: drafts[item.start]?.value ?? text });
+    });
+  };
+
+  const applyBox = (value: string) => {
+    if (!box) return;
+    if (doc?.lines && /[\r\n]/.test(value)) return Alert.alert('Tidak valid', 'Record .jsonl tidak boleh berisi baris baru.');
+    const { item, original } = box;
+    setDrafts((d) => {
+      const next = { ...d };
+      if (value === original) delete next[item.start];
+      else next[item.start] = { end: item.end, value, box: true };
+      return next;
+    });
+    setBox(null);
+    setVersion((v) => v + 1);
+  };
+
   const press = (item: Item) => {
     if (busy || !doc) return;
     if (!isBox(item) && rawDirty) {
       setStatus('Ada draft Raw. Simpan atau buang dulu di tab Raw.');
       return;
     }
+    if (!isBox(item) && covered(item.start)) {
+      setStatus('Bagian ini ada di dalam object/array yang belum disimpan.');
+      return;
+    }
     if (isBox(item)) {
+      if (drafts[item.start]) return openBox(item);
       if (kids[item.start]) {
         setKids((k) => {
           const next = { ...k };
@@ -228,14 +273,14 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       const label = item.key !== null ? keyText(item.key) : parent === ROOT && !doc?.lines ? 'root' : `[${i}]`;
       const chain = [...above, { start: item.start, index: i, key: item.key }];
       rows.push({ id: `${item.start}`, depth, item, label, chain });
-      walk(item.start, depth + 1, chain);
+      if (!drafts[item.start]) walk(item.start, depth + 1, chain);
     });
     if (node.more) rows.push({ id: `more${parent}`, depth, more: parent });
   };
   walk(ROOT, 0, []);
   const patches = Object.entries(drafts)
     .map(([start, d]) => `${start} ${d.end} ${d.value}`)
-    .join('\n');
+    .join('\u0000');
 
   useEffect(() => {
     if (focus === null || tab !== 'tree') return;
@@ -248,15 +293,19 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       <View style={styles.bar}>
         <Button title="Buka" onPress={pick} disabled={busy} />
         <Button title={`Simpan (${dirty})`} onPress={save} disabled={busy || !dirty || rawDirty} />
-        <Button title="Pulihkan" onPress={restore} disabled={busy || !doc} />
+        {pending ? (
+          <Button title="Pulihkan" onPress={restore} disabled={busy} />
+        ) : (
+          <Button title="Backup" onPress={() => setShowBackups(true)} disabled={busy || !doc} />
+        )}
         <Button title={themeLabel} onPress={onTheme} />
         <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
       </View>
       <View style={styles.bar}>
         <Button title="Pohon" onPress={() => setTab('tree')} disabled={tab === 'tree'} />
-        <Button title="Cari" onPress={() => setTab('search')} disabled={tab === 'search' || !doc?.tree} />
-        <Button title="Koleksi" onPress={() => setTab('collect')} disabled={tab === 'collect' || !doc?.tree} />
-        <Button title="Tabel" onPress={() => setTab('table')} disabled={tab === 'table' || !doc?.tree} />
+        <Button title="Cari" onPress={() => setTab('search')} disabled={tab === 'search' || !doc?.tree || boxDraft} />
+        <Button title="Koleksi" onPress={() => setTab('collect')} disabled={tab === 'collect' || !doc?.tree || boxDraft} />
+        <Button title="Tabel" onPress={() => setTab('table')} disabled={tab === 'table' || !doc?.tree || boxDraft} />
         <Button title="Raw" onPress={() => setTab('raw')} disabled={tab === 'raw' || !doc} />
       </View>
       <Text selectable>{busy ? 'Memproses…' : status}</Text>
@@ -336,13 +385,33 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
                 setTable(row.chain);
                 setTab('table');
               }}>
-              <Text numberOfLines={2} style={draft && styles.draft}>
+              <Text numberOfLines={2} style={[styles.fill, draft && styles.draft]}>
                 {label}: {value}
+                {draft?.box ? ' (diubah)' : ''}
               </Text>
+              {isBox(item) && (
+                <Text style={styles.link} onPress={() => openBox(item)}>
+                  ✎
+                </Text>
+              )}
             </Pressable>
           );
         }}
       />
+      {box && <ContainerEditor text={box.text} onCancel={() => setBox(null)} onApply={applyBox} />}
+      {showBackups && doc && (
+        <Backups
+          uri={doc.uri}
+          onClose={() => setShowBackups(false)}
+          onRestored={() => {
+            setShowBackups(false);
+            run(async () => {
+              await openDoc(doc.uri, doc.name);
+              setStatus('Versi pilihan dipulihkan dan terverifikasi.');
+            });
+          }}
+        />
+      )}
       {editing && (
         <Editor raw={editing.value} onCancel={() => setEditing(null)} onApply={(value) => apply(editing.item, value)} />
       )}
@@ -357,7 +426,7 @@ const useStyles = themed((c) => ({
   fill: { flex: 1 },
   hidden: { display: 'none' },
   focus: { backgroundColor: c.mark },
-  row: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
+  row: { flexDirection: 'row', gap: 12, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
   link: { color: c.primary },
   draft: { color: c.draft },
 }));

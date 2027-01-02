@@ -81,6 +81,8 @@ jobs:
 
       - name: Send APK to Telegram
         if: success()
+        # APK sudah ada di artifact; kegagalan Telegram hanya jadi peringatan.
+        continue-on-error: true
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -91,41 +93,50 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+          # Buang spasi, baris baru, dan tanda kutip yang sering ikut tersalin.
+          token="$(printf '%s' "$TELEGRAM_BOT_TOKEN" | tr -d ' \r\n\t"'"'")"
+          chat="$(printf '%s' "$TELEGRAM_CHAT_ID" | tr -d ' \r\n\t"'"'")"
+          if [ -z "$token" ] || [ -z "$chat" ]; then
             echo "Telegram secrets missing; skipping."
             exit 0
           fi
 
-          apk="$(find android/app/build/outputs/apk/release \
-            -maxdepth 1 -type f -name '*.apk' -print -quit)"
-
+          apk="$(find android/app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
           test -n "$apk"
 
           subject="$(printf '%s' "$COMMIT_MESSAGE" | head -n 1 | cut -c1-200)"
-
-          caption="$(printf \
-            'Universal JSON Studio - Android ARM64\nBuild: #%s\nCommit: %s\n%s\n%s' \
+          caption="$(printf 'Universal JSON Studio - Android ARM64\nBuild: #%s\nCommit: %s\n%s\n%s' \
             "$RUN_NUMBER" "${COMMIT_SHA:0:7}" "$subject" "$RUN_URL")"
 
-          curl --fail --silent --show-error \
-            --form "chat_id=$TELEGRAM_CHAT_ID" \
+          # --form-string: isi tidak ditafsirkan curl. Tanpa --fail: balasan
+          # Telegram dibaca agar penyebab error terlihat.
+          reply="$(curl --silent --show-error \
+            --form-string "chat_id=$chat" \
+            --form-string "caption=$caption" \
             --form "document=@$apk" \
-            --form "caption=$caption" \
-            "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendDocument"
+            "https://api.telegram.org/bot$token/sendDocument")"
+
+          if [ "$(printf '%s' "$reply" | jq -r '.ok')" != "true" ]; then
+            reason="$(printf '%s' "$reply" | jq -r '"\(.error_code): \(.description)"')"
+            echo "::warning title=Telegram gagal::$reason (periksa secret TELEGRAM_CHAT_ID)"
+            exit 1
+          fi
 
       - name: Notify Telegram on failure
         if: failure()
+        continue-on-error: true
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+          token="$(printf '%s' "$TELEGRAM_BOT_TOKEN" | tr -d ' \r\n\t"'"'")"
+          chat="$(printf '%s' "$TELEGRAM_CHAT_ID" | tr -d ' \r\n\t"'"'")"
+          if [ -z "$token" ] || [ -z "$chat" ]; then
             exit 0
           fi
-
-          curl --fail --silent --show-error \
-            --form "chat_id=$TELEGRAM_CHAT_ID" \
+          curl --silent --show-error \
+            --form-string "chat_id=$chat" \
             --form-string "text=Universal JSON Studio build #$RUN_NUMBER failed. $RUN_URL" \
-            "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage"
+            "https://api.telegram.org/bot$token/sendMessage"

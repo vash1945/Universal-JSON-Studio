@@ -6,15 +6,15 @@ import {
 } from 'react-native';
 
 export const light = {
-  bg: '#fef7ff', surface: '#f3edf7', text: '#1d1b20', dim: '#625b71', line: '#cac4d0',
-  primary: '#6750a4', onPrimary: '#ffffff', off: '#e7e0ec', onOff: '#938f99',
-  mark: '#ffecb3', draft: '#b3541e', str: '#2e7d32', num: '#1565c0', key: '#7b1fa2', shade: '#0008',
+  bg: '#ffffff', surface: '#f1f5f9', text: '#17202a', dim: '#5f6b7a', line: '#c7cdd4',
+  primary: '#2196f3', onPrimary: '#ffffff', off: '#e0e0e0', onOff: '#9e9e9e',
+  mark: '#ffecb3', draft: '#b3541e', str: '#2e7d32', num: '#1565c0', key: '#00695c', shade: '#0008',
 };
 export type Colors = typeof light;
 export const dark: Colors = {
-  bg: '#141218', surface: '#211f26', text: '#e6e0e9', dim: '#ccc2dc', line: '#49454f',
-  primary: '#d0bcff', onPrimary: '#381e72', off: '#36343b', onOff: '#79747e',
-  mark: '#5c4a00', draft: '#ffb77c', str: '#a5d6a7', num: '#90caf9', key: '#e1bee7', shade: '#000b',
+  bg: '#101418', surface: '#1c2229', text: '#e3e8ee', dim: '#a9b4c0', line: '#3c4650',
+  primary: '#64b5f6', onPrimary: '#08233b', off: '#2c333a', onOff: '#6f7a85',
+  mark: '#5c4a00', draft: '#ffb77c', str: '#a5d6a7', num: '#90caf9', key: '#80cbc4', shade: '#000b',
 };
 
 export const ThemeContext = createContext<Colors>(light);

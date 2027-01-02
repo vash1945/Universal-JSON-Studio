@@ -1,7 +1,7 @@
 //! Tujuh kriteria irisan pertama Fase 1. Dijalankan `cargo test` dan tombol
 //! "Uji 7 kriteria" di HP, memakai kode yang sama dengan aplikasi.
 
-use crate::{hash, restore, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
+use crate::{backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -315,6 +315,38 @@ fn raw_save(dir: &Path, p: &Path, f: Format) -> io::Result<()> {
     ensure(fs::read(p)? == before.as_bytes(), "backup tidak identik")
 }
 
+fn manual_backup(dir: &Path) -> io::Result<()> {
+    let (p, work) = (dir.join("b.json"), dir.join("b-work"));
+    let mut file = {
+        fs::write(&p, "[1]")?;
+        File::options().read(true).write(true).open(&p)?
+    };
+    backup(&mut file, &work)?;
+    let first = backups(&work)?[0].0.clone();
+    fs::write(&p, "[1,2,3]")?;
+    backup(&mut file, &work)?;
+    ensure(backups(&work)?.len() == 2 && backups(&work)?[0].1 == 7, "daftar backup salah")?;
+    restore_named(&mut file, &work, &first)?;
+    ensure(fs::read(&p)? == b"[1]", "versi pilihan tidak pulih")?;
+    ensure(backups(&work)?.len() == 3, "isi sebelum pulih tidak dibackup")?;
+    ensure(restore_named(&mut file, &work, "../b.json").is_err(), "nama liar diterima")
+}
+
+/// Edit object/array: satu patch multi-baris, byte di luar rentang utuh.
+fn container_edit(dir: &Path) -> io::Result<()> {
+    let (p, work) = (dir.join("o.json"), dir.join("o-work"));
+    let before = "{ \"a\" : {\n  \"x\": 1\n} , \"b\": 9007199254740993 }";
+    fs::write(&p, before)?;
+    let start = before.find("{\n").unwrap();
+    let end = before.find("\n}").unwrap() + 2;
+    let new = "{\n  \"x\": 1,\n  \"y\": [2]\n}";
+    let patch = Patch { start: start as u64, end: end as u64, bytes: new.into() };
+    let mut file = File::options().read(true).write(true).open(&p)?;
+    save(&mut file, &work, Format::Json, &[patch], hash(before.as_bytes())?)?;
+    let want = [&before[..start], new, &before[end..]].concat();
+    ensure(fs::read(&p)? == want.as_bytes(), "byte di luar object berubah")
+}
+
 pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
     let _ = fs::remove_dir_all(dir);
     let json = dir.join("t.json");
@@ -391,6 +423,8 @@ pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
             "13 edit koleksi hanya di sumbernya",
             run(edit_source(dir, &sj, Format::Json).and_then(|_| edit_source(dir, &sl, Format::JsonLines))),
         ),
+        ("17 backup manual dan pilih versi", run(manual_backup(dir))),
+        ("18 simpan edit object/array", run(container_edit(dir))),
         ("14 raw: potongan, baris, cari", run(raw_view(&dir.join("r.json")))),
         ("15 raw: undo/redo", run(raw_edit(&dir.join("u.json")))),
         (

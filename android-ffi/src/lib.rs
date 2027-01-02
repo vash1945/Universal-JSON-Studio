@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use ujs_core::{pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
+use ujs_core::{backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
 
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
@@ -153,6 +153,33 @@ fn raw_op(mut file: File, dir: &str, op: &str, a: u64, b: u64, text: &str) -> io
     }
 }
 
+/// Teks sebuah object/array kecil untuk editornya.
+fn read(mut file: File, start: u64, end: u64) -> io::Result<String> {
+    use std::io::{Read, Seek};
+    if end < start || end - start > 64 * 1024 {
+        return Err(other("terlalu besar"));
+    }
+    file.seek(io::SeekFrom::Start(start))?;
+    let mut buf = vec![0; (end - start) as usize];
+    file.read_exact(&mut buf)?;
+    let text = String::from_utf8(buf).map_err(|_| other("bukan UTF-8"))?;
+    Ok(format!("{{\"text\":{}}}", quote(&text)))
+}
+
+/// op: "list", "create", atau "restore".
+fn backup_op(mut file: File, dir: &Path, op: &str, name: &str) -> io::Result<String> {
+    match op {
+        "create" => drop(backup(&mut file, dir)?),
+        "restore" => restore_named(&mut file, dir, name)?,
+        _ => {}
+    }
+    let items: Vec<String> = backups(dir)?
+        .iter()
+        .map(|(n, size, ms)| format!("{{\"name\":{},\"size\":{size},\"time\":{ms}}}", quote(n)))
+        .collect();
+    Ok(format!("{{\"items\":[{}]}}", items.join(",")))
+}
+
 fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -212,10 +239,11 @@ fn children(file: File, parent: i64, offset: i64, limit: i32) -> io::Result<Stri
     Ok(format!("{{\"items\":[{}],\"more\":{more}}}", items.join(",")))
 }
 
-/// `patches`: satu baris per edit, "start end nilai".
+/// `patches`: "start end nilai", antar-edit dipisah NUL (nilai boleh multi-baris).
 fn parse(patches: &str) -> io::Result<Vec<Patch>> {
     patches
-        .lines()
+        .split('\0')
+        .filter(|l| !l.is_empty())
         .map(|l| {
             let mut p = l.splitn(3, ' ');
             let mut num = || p.next().and_then(|v| v.parse().ok()).ok_or_else(|| other("patch salah"));
@@ -325,4 +353,21 @@ pub extern "system" fn Java_expo_modules_ujsengine_Native_raw<'a>(
     let (dir, op, value) = (rust(&mut env, &dir), rust(&mut env, &op), rust(&mut env, &value));
     let out = raw_op(file, &dir, &op, a.max(0) as u64, b.max(0) as u64, &value);
     java(&mut env, reply(out))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_read<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, start: jlong, end: jlong,
+) -> jstring {
+    let file = unsafe { File::from_raw_fd(fd) };
+    java(&mut env, reply(read(file, start.max(0) as u64, end.max(0) as u64)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_backup<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, dir: JString<'a>, op: JString<'a>, name: JString<'a>,
+) -> jstring {
+    let file = unsafe { File::from_raw_fd(fd) };
+    let (dir, op, name) = (rust(&mut env, &dir), rust(&mut env, &op), rust(&mut env, &name));
+    java(&mut env, reply(backup_op(file, Path::new(&dir), &op, &name)))
 }

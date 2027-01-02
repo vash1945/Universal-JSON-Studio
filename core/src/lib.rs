@@ -7,7 +7,7 @@ mod search;
 mod selftest;
 mod tree;
 pub use raw::{Raw, Window, RAW_WINDOW};
-pub use save::{hash, pending, restore, save, verify_patched, HashReader, Saved};
+pub use save::{backup, backups, restore_named, hash, pending, restore, save, verify_patched, HashReader, Saved};
 pub use scanner::{Error, Kind, Scanner, Span, MAX_DEPTH, STEP};
 pub use search::{Hit, Query, Searcher, Seg};
 pub use selftest::selftest;
