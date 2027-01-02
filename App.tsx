@@ -7,7 +7,9 @@ import Backups from './Backups';
 import Collect from './Collect';
 import * as history from './drafts';
 import ContainerEditor from './ContainerEditor';
+import { AUTOSAVE_DELAY, AUTOSAVE_MAX, autoSaveAllowed, autoSaveHeld } from './autosave';
 import Editor from './Editor';
+import { remember, reopen } from './expanded';
 import RawView from './Raw';
 import Search from './Search';
 import Table from './Table';
@@ -20,7 +22,7 @@ const ROOT = -1;
 
 type Item = { key: string | null; start: number; end: number; kind: string; preview: string; truncated: boolean };
 type Kids = { items: Item[]; more: boolean; from: number };
-type Doc = { uri: string; name: string; lines: boolean; tree: boolean };
+type Doc = { uri: string; name: string; lines: boolean; tree: boolean; bytes: number };
 type Row =
   | { id: string; depth: number; item: Item; label: string; chain: Seg[] }
   | { id: string; depth: number; more: number }
@@ -63,6 +65,8 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
   const [box, setBox] = useState<{ item: Item; text: string; original: string } | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  // Selalu mati saat file lain dibuka; tidak disimpan antarsesi.
+  const [autoSave, setAutoSave] = useState(false);
   const [pending, setPending] = useState(false);
   const [editing, setEditing] = useState<{ item: Item; value: string } | null>(null);
   const [status, setStatus] = useState('Buka file untuk mulai.');
@@ -151,14 +155,15 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
     setRawDirty(false);
     // File yang sama: Search tetap terpasang agar kuerinya bisa diulang.
     if (uri !== doc?.uri) {
+      setAutoSave(false);
       setDoc(null);
       setTable(lines ? [] : null);
       setTab('tree');
     }
-    const r = await call<{ tree: boolean; errorCount: number; error: string | null; pending: boolean }>(
+    const r = await call<{ bytes: number; tree: boolean; errorCount: number; error: string | null; pending: boolean }>(
       Engine.open(uri, lines),
     );
-    setDoc({ uri, name, lines, tree: r.tree });
+    setDoc({ uri, name, lines, tree: r.tree, bytes: r.bytes });
     setPending(r.pending);
     setStatus(
       (r.pending ? 'PENYIMPANAN TERAKHIR TERPUTUS. Tekan Pulihkan.\n' : '') +
@@ -182,15 +187,56 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
     else go();
   };
 
+  // Simpan draft lalu buka lagi cabang Pohon yang tadinya terbuka.
+  const saveDrafts = async (label: string) => {
+    if (!doc) return;
+    const opened = remember(kids);
+    const r = await call<{ unchanged: number }>(Engine.save(doc.uri, patches));
+    await openDoc(doc.uri, doc.name);
+    setKids(await reopen(opened, (parent, offset, limit) => call(Engine.children(doc.uri, parent, offset, limit))));
+    setStatus(`${label}. ${r.unchanged} byte tak diedit terverifikasi identik. Backup dibuat.`);
+  };
+
   const save = () =>
-    confirm('Simpan ke file asli?', `${dirty} nilai diubah. Backup dibuat dulu.`, () =>
-      run(async () => {
-        if (!doc) return;
-        const r = await call<{ unchanged: number }>(Engine.save(doc.uri, patches));
-        await openDoc(doc.uri, doc.name);
-        setStatus(`Tersimpan. ${r.unchanged} byte tak diedit terverifikasi identik. Backup dibuat.`);
-      }),
+    confirm('Simpan ke file asli?', `${dirty} nilai diubah. Backup dibuat dulu.`, () => run(() => saveDrafts('Tersimpan')));
+
+  const toggleAutoSave = () => {
+    if (autoSave) return setAutoSave(false);
+    if (!doc) return;
+    if (!autoSaveAllowed(doc.bytes)) {
+      return Alert.alert(
+        'Auto-save tidak tersedia',
+        `File lebih besar dari ${AUTOSAVE_MAX / 1048576} MB. Tiap simpan menyalin seluruh file sebagai backup. Simpan secara manual.`,
+      );
+    }
+    confirm(
+      'Aktifkan Auto-save?',
+      `Perubahan dari Pohon, Tabel, Cari, dan Koleksi ditulis ke file asli ${AUTOSAVE_DELAY / 1000} detik setelah edit, tanpa konfirmasi lagi. ` +
+        'Tiap simpan membuat backup yang tidak dihapus otomatis, dan Undo dikosongkan (gunakan Riwayat untuk kembali). Raw tetap disimpan manual.',
+      () => setAutoSave(true),
     );
+  };
+
+  // Tunggu sampai tidak ada dialog atau proses lain; edit baru mengulang hitungan.
+  const ready = autoSave && dirty > 0 && !busy && !editing && !box && !showBackups && !showAll && !rawDirty && !pending;
+  useEffect(() => {
+    if (!ready || !doc) return;
+    const timer = setInterval(() => {
+        if (autoSaveHeld()) return;
+        clearInterval(timer);
+        run(async () => {
+          try {
+            if (!autoSaveAllowed(doc.bytes)) throw new Error('file sudah melewati batas ukuran');
+            await saveDrafts('Auto-save');
+          } catch (e) {
+            // Jangan mengulang terus: matikan, draft tetap ada.
+            setAutoSave(false);
+            setStatus(`Auto-save dimatikan: ${e instanceof Error ? e.message : String(e)}. Draft belum tersimpan.`);
+          }
+        });
+      }, AUTOSAVE_DELAY);
+    return () => clearInterval(timer);
+  }, [ready, changes]);
 
   const restore = () =>
     confirm('Pulihkan penyimpanan yang terputus?', 'Isi file diganti dengan backup terakhir.', () =>
@@ -304,6 +350,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
         {pending && <Button title="Pulihkan" onPress={restore} disabled={busy} />}
         <Button title="Semua Backup" onPress={() => setShowAll(true)} disabled={busy} />
         <Button title="Riwayat" onPress={() => setShowBackups(true)} disabled={busy || !doc} />
+        <Button title={autoSave ? 'Auto: Hidup' : 'Auto: Mati'} onPress={toggleAutoSave} disabled={busy || !doc?.tree} />
         <Button title={themeLabel} onPress={onTheme} />
         <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
       </View>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, Modal, View } from 'react-native';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
+import { holdAutoSave } from './autosave';
 import { MAX_TARGETS, plan, tooMany, type Operation, type Target } from './bulk';
 import type { Drafts } from './drafts';
 import Editor from './Editor';
@@ -28,6 +29,8 @@ export default function Bulk({ begin, slot, lines, drafts, onApply, onClose }: P
   const [value, setValue] = useState('null');
   const [editing, setEditing] = useState(false);
   const alive = useRef(true);
+
+  useEffect(() => holdAutoSave(), []);
 
   useEffect(() => {
     alive.current = true;
