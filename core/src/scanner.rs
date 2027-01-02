@@ -84,6 +84,8 @@ pub struct Scanner {
     pub values: u64,
     pub max_depth: usize,
     pub spans: Vec<Span>,
+    /// Akhir nilai utuh terakhir dan kedalamannya saat itu.
+    safe: Option<(u64, usize)>,
 }
 
 impl Scanner {
@@ -103,6 +105,7 @@ impl Scanner {
             values: 0,
             max_depth: 0,
             spans: Vec::new(),
+            safe: None,
         }
     }
 
@@ -141,6 +144,13 @@ impl Scanner {
         }
     }
 
+    /// Titik potong aman dan kurung penutup yang diperlukan di sana.
+    pub fn salvage(&self) -> Option<(u64, String)> {
+        let (end, depth) = self.safe?;
+        let closers = self.stack[..depth].iter().rev().map(|f| if f.is_object { '}' } else { ']' }).collect();
+        Some((end, closers))
+    }
+
     fn error(&self, kind: Kind) -> Error {
         Error {
             kind,
@@ -168,6 +178,7 @@ impl Scanner {
                     self.spans.push(Span { start, end, depth: self.stack.len() as u32, is_object, count, checkpoints });
                 }
                 self.state = State::After;
+                self.safe = Some((end, self.stack.len()));
                 Ok(())
             }
             _ => Err(self.error(Kind::Unexpected)),
@@ -227,7 +238,12 @@ impl Scanner {
                 _ => return Err(self.error(Kind::Unexpected)),
             },
             Str { key } => match b {
-                b'"' => self.state = if key { Colon } else { After },
+                b'"' => {
+                    self.state = if key { Colon } else { After };
+                    if !key {
+                        self.safe = Some((self.offset + 1, self.stack.len()));
+                    }
+                }
                 b'\\' => self.state = Esc { key },
                 0x00..=0x1F => return Err(self.error(Kind::ControlChar)),
                 0x20..=0x7F => {}
@@ -271,6 +287,9 @@ impl Scanner {
                     return Err(self.error(Kind::Unexpected));
                 }
                 self.state = if rest.len() == 1 { After } else { Literal(&rest[1..]) };
+                if rest.len() == 1 {
+                    self.safe = Some((self.offset + 1, self.stack.len()));
+                }
             }
             Number(n) => {
                 let next = match (n, b) {
@@ -287,6 +306,10 @@ impl Scanner {
                     Some(n) => self.state = Number(n),
                     None if matches!(n, Num::Zero | Num::Int | Num::Frac | Num::ExpDigit) => {
                         // Angka selesai; proses ulang byte ini.
+                        // Hanya angka yang diikuti pemisah sah yang dianggap utuh.
+                        if matches!(b, b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n') {
+                            self.safe = Some((self.offset, self.stack.len()));
+                        }
                         self.state = After;
                         return self.step(b);
                     }

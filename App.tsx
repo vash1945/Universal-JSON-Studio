@@ -11,6 +11,7 @@ import { AUTOSAVE_DELAY, AUTOSAVE_MAX, autoSaveAllowed, autoSaveHeld } from './a
 import Editor from './Editor';
 import { remember, reopen } from './expanded';
 import RawView from './Raw';
+import Recovery from './Recovery';
 import Search from './Search';
 import Table from './Table';
 import { call, keyText, type Seg } from './engine';
@@ -22,7 +23,7 @@ const ROOT = -1;
 
 type Item = { key: string | null; start: number; end: number; kind: string; preview: string; truncated: boolean };
 type Kids = { items: Item[]; more: boolean; from: number };
-type Doc = { uri: string; name: string; lines: boolean; tree: boolean; bytes: number };
+type Doc = { uri: string; name: string; lines: boolean; tree: boolean; bytes: number; errors: number };
 type Row =
   | { id: string; depth: number; item: Item; label: string; chain: Seg[] }
   | { id: string; depth: number; more: number }
@@ -65,6 +66,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
   const [box, setBox] = useState<{ item: Item; text: string; original: string } | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [showRecovery, setShowRecovery] = useState(false);
   // Selalu mati saat file lain dibuka; tidak disimpan antarsesi.
   const [autoSave, setAutoSave] = useState(false);
   const [pending, setPending] = useState(false);
@@ -163,7 +165,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
     const r = await call<{ bytes: number; tree: boolean; errorCount: number; error: string | null; pending: boolean }>(
       Engine.open(uri, lines),
     );
-    setDoc({ uri, name, lines, tree: r.tree, bytes: r.bytes });
+    setDoc({ uri, name, lines, tree: r.tree, bytes: r.bytes, errors: r.errorCount });
     setPending(r.pending);
     setStatus(
       (r.pending ? 'PENYIMPANAN TERAKHIR TERPUTUS. Tekan Pulihkan.\n' : '') +
@@ -359,6 +361,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
         <Button title="Buka" onPress={pick} disabled={busy} />
         <Button title={`Simpan (${dirty})`} onPress={save} disabled={busy || !dirty || rawDirty} />
         {pending && <Button title="Pulihkan" onPress={restore} disabled={busy} />}
+        {!!doc?.errors && <Button title="Pemulihan" onPress={() => setShowRecovery(true)} disabled={busy} />}
         <Button title="Semua Backup" onPress={() => setShowAll(true)} disabled={busy} />
         <Button title="Riwayat" onPress={() => setShowBackups(true)} disabled={busy || !doc} />
         <Button title={autoSave ? 'Auto: Hidup' : 'Auto: Mati'} onPress={toggleAutoSave} disabled={busy || !doc?.tree} />
@@ -470,6 +473,22 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
         }}
       />
       {box && <ContainerEditor text={box.text} onCancel={() => setBox(null)} onApply={applyBox} />}
+      {showRecovery && doc && (
+        <Recovery
+          uri={doc.uri}
+          name={doc.name}
+          lines={doc.lines}
+          onClose={() => setShowRecovery(false)}
+          onOpen={(uri, name) => {
+            const go = () => {
+              setShowRecovery(false);
+              run(() => openDoc(uri, name));
+            };
+            if (dirty || rawDirty) confirm('Buang draft?', 'Ada perubahan yang belum disimpan.', go);
+            else go();
+          }}
+        />
+      )}
       {showAll && <AllBackups onClose={() => setShowAll(false)} />}
       {showBackups && doc && (
         <Backups

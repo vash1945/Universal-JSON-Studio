@@ -32,3 +32,19 @@ wajib lolos.
 | 13 | Pulihkan lewat Riwayat | Format asli kembali persis |
 | 14 | .jsonl | Hanya ada Minify; jumlah record tetap |
 | 15 | File > 10 MB | Alasan Auto-save tidak tersedia terlihat tanpa menekan apa pun |
+
+## Recovery Mode; "Uji" kini 23 baris
+Tombol "Pemulihan" muncul hanya bila file punya error.
+
+| # | Uji | Lolos bila |
+|---|---|---|
+| 16 | [1,2,] | Dipulihkan menjadi [1,2], "tidak ada nilai dibuang" |
+| 17 | File .json terpotong di tengah | Peringatan "TIDAK dapat dipastikan lengkap" dan rincian tampil |
+| 18 | Isi acak | Gagal dengan pesan, tidak ada tombol simpan |
+| 19 | .jsonl dengan satu baris rusak | Baris lain utuh, nomor baris yang dibuang tampil |
+| 20 | Simpan sebagai | File baru; file asli tidak berubah sedikit pun |
+| 21 | Batal di dialog simpan | Tidak ada yang ditulis |
+
+Perbaikan hanya: membuang koma berlebih, memotong di nilai utuh terakhir lalu
+menutup kurung, dan (.jsonl) membuang baris rusak. Error lain bisa diperbaiki
+manual di tab Raw.

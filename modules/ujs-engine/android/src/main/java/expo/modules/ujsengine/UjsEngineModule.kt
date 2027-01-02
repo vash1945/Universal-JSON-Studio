@@ -16,6 +16,7 @@ import java.io.FileNotFoundException
 import java.security.MessageDigest
 
 private const val OPEN_REQUEST = 4712
+private const val CREATE_REQUEST = 4713
 
 object Native {
   init {
@@ -27,6 +28,8 @@ object Native {
   external fun save(fd: Int, dir: String, patches: String): String
   external fun restore(fd: Int, dir: String): String
   external fun selfTest(dir: String): String
+  external fun recover(fd: Int, tmp: String, lines: Boolean): String
+  external fun publish(src: Int, dst: Int, tmp: String): String
   external fun library(root: String, id: String, name: String): String
   external fun read(fd: Int, start: Long, end: Long): String
   external fun backup(fd: Int, dir: String, op: String, name: String): String
@@ -112,6 +115,8 @@ class UjsEngineModule : Module() {
     return reply.toString()
   }
 
+  private fun recoveryFile() = File(context.cacheDir, "recovery.tmp")
+
   override fun definition() = ModuleDefinition {
     Name("UjsEngine")
 
@@ -131,6 +136,13 @@ class UjsEngineModule : Module() {
     }
 
     OnActivityResult { _, payload ->
+      if (payload.requestCode == CREATE_REQUEST) {
+        val waiting = pending ?: return@OnActivityResult
+        pending = null
+        val created = if (payload.resultCode == Activity.RESULT_OK) payload.data?.data else null
+        waiting.resolve(created?.toString())
+        return@OnActivityResult
+      }
       if (payload.requestCode != OPEN_REQUEST) return@OnActivityResult
       val promise = pending ?: return@OnActivityResult
       pending = null
@@ -204,6 +216,31 @@ class UjsEngineModule : Module() {
 
     // id kosong = hanya daftar; selain itu hapus satu backup lalu daftar ulang.
     AsyncFunction("library") { id: String, name: String -> library(id, name) }
+
+    // Recovery Mode: file asli hanya dibaca.
+    AsyncFunction("recover") { uri: String, lines: Boolean ->
+      requireSpace(uri)
+      Native.recover(detach(uri, "r"), recoveryFile().absolutePath, lines)
+    }
+
+    AsyncFunction("createDocument") { name: String, promise: Promise ->
+      val activity = appContext.currentActivity ?: throw CodedException("Activity tidak tersedia")
+      if (pending != null) throw CodedException("Dialog masih terbuka")
+      val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "application/octet-stream"
+        putExtra(Intent.EXTRA_TITLE, name)
+      }
+      pending = promise
+      activity.startActivityForResult(intent, CREATE_REQUEST)
+    }
+
+    AsyncFunction("saveRecovered") { source: String, target: String ->
+      if (source == target) throw CodedException("Tujuan tidak boleh file asli")
+      val reply = Native.publish(detach(source, "r"), detach(target, "rw"), recoveryFile().absolutePath)
+      if (!reply.contains("\"failure\"")) recoveryFile().delete()
+      reply
+    }
 
     AsyncFunction("selfTest") { ->
       Native.selfTest(File(context.cacheDir, "selftest").absolutePath)

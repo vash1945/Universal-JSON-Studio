@@ -12,6 +12,9 @@ declare class UjsEngineModule extends NativeModule<{}> {
   getTheme(): string;
   setTheme(value: string): void;
   selfTest(): Promise<string>;
+  recover(uri: string, lines: boolean): Promise<string>;
+  createDocument(name: string): Promise<string | null>;
+  saveRecovered(source: string, target: string): Promise<string>;
   read(uri: string, start: number, end: number): Promise<string>;
   backup(uri: string, op: 'list' | 'create' | 'restore' | 'delete' | 'detail' | 'detail-jsonl', name: string): Promise<string>;
   raw(uri: string, op: string, a: number, b: number, value: string): Promise<string>;

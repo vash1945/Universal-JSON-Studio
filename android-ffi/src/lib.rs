@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use ujs_core::{format_file, all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
+use ujs_core::{recover, format_file, all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
 
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
@@ -270,6 +270,39 @@ fn library(root: &Path, id: &str, name: &str) -> io::Result<String> {
     Ok(format!("{{\"items\":[{}],\"usedAll\":{}}}", items.join(","), usage(root)))
 }
 
+/// Pulihkan ke file sementara; file sumber hanya dibaca.
+fn recover_to(mut file: File, tmp: &Path, lines: bool) -> io::Result<String> {
+    use std::io::Read;
+    let format = if lines { Format::JsonLines } else { Format::Json };
+    let r = recover(&mut file, tmp, format)?;
+    let mut head = Vec::new();
+    File::open(tmp)?.take(2048).read_to_end(&mut head)?;
+    let dropped: Vec<String> = r.dropped_lines.iter().map(u64::to_string).collect();
+    Ok(format!(
+        "{{\"commas\":{},\"closers\":{},\"discarded\":{},\"dropped\":{},\"droppedLines\":[{}],\"lossless\":{},\"bytes\":{},\"preview\":{}}}",
+        r.commas_removed, quote(&r.closers), r.discarded, r.dropped, dropped.join(","),
+        r.lossless(), std::fs::metadata(tmp)?.len(), text(&head)
+    ))
+}
+
+/// Salin hasil pemulihan ke file BARU, lalu cocokkan byte demi byte.
+fn publish(src: File, mut dst: File, tmp: &Path) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (src.metadata()?, dst.metadata()?);
+    if (a.dev(), a.ino()) == (b.dev(), b.ino()) {
+        return Err(other("tujuan tidak boleh file asli"));
+    }
+    dst.set_len(0)?;
+    io::copy(&mut File::open(tmp)?, &mut dst)?;
+    dst.sync_all()?;
+    dst.seek(SeekFrom::Start(0))?;
+    if ujs_core::hash(&mut dst)? != ujs_core::hash(File::open(tmp)?)? {
+        return Err(other("verifikasi hasil tulis gagal"));
+    }
+    Ok("{}".into())
+}
+
 fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -468,4 +501,22 @@ pub extern "system" fn Java_expo_modules_ujsengine_Native_library<'a>(
 ) -> jstring {
     let (root, id, name) = (rust(&mut env, &root), rust(&mut env, &id), rust(&mut env, &name));
     java(&mut env, reply(library(Path::new(&root), &id, &name)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_recover<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, fd: jint, tmp: JString<'a>, lines: jboolean,
+) -> jstring {
+    let file = unsafe { File::from_raw_fd(fd) };
+    let tmp = rust(&mut env, &tmp);
+    java(&mut env, reply(recover_to(file, Path::new(&tmp), lines != 0)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_expo_modules_ujsengine_Native_publish<'a>(
+    mut env: JNIEnv<'a>, _t: JObject<'a>, src: jint, dst: jint, tmp: JString<'a>,
+) -> jstring {
+    let (src, dst) = unsafe { (File::from_raw_fd(src), File::from_raw_fd(dst)) };
+    let tmp = rust(&mut env, &tmp);
+    java(&mut env, reply(publish(src, dst, Path::new(&tmp))))
 }

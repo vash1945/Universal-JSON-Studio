@@ -1,7 +1,7 @@
 //! Tujuh kriteria irisan pertama Fase 1. Dijalankan `cargo test` dan tombol
 //! "Uji 7 kriteria" di HP, memakai kode yang sama dengan aplikasi.
 
-use crate::{format_file, all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
+use crate::{recover, format_file, all_backups, delete_stored, delete_backup, in_use, usage, history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -464,6 +464,33 @@ fn formatting(dir: &Path) -> io::Result<()> {
     ensure(fs::read(&q)? == b"{\"a\":1}\r\n[1,2]\n", "minify .jsonl salah")
 }
 
+fn recovery(dir: &Path) -> io::Result<()> {
+    let (p, out) = (dir.join("x.json"), dir.join("x-out"));
+    let run = |input: &str, f: Format| -> io::Result<Option<(String, crate::Recovery)>> {
+        fs::write(&p, input)?;
+        let result = recover(&mut File::open(&p)?, &out, f);
+        ensure(fs::read(&p)? == input.as_bytes(), "file asli berubah")?;
+        match result {
+            Ok(r) => Ok(Some((fs::read_to_string(&out)?, r))),
+            Err(_) => Ok(None),
+        }
+    };
+    let (text, r) = run("{\"a\":[1,2,],\"s\":\",]\",}", Format::Json)?.unwrap();
+    ensure(text == "{\"a\":[1,2],\"s\":\",]\"}" && r.lossless() && r.commas_removed == 2, "koma berlebih")?;
+    // Terpotong: angka 45 mungkin belum lengkap, jadi tidak dipertahankan.
+    let (text, r) = run("[{\"id\":1},{\"id\":2,\"n\":45", Format::Json)?.unwrap();
+    ensure(text == "[{\"id\":1},{\"id\":2}]" && r.closers == "}]" && !r.lossless(), "file terpotong")?;
+    let (text, r) = run("{\"a\":true} sampah", Format::Json)?.unwrap();
+    ensure(text == "{\"a\":true}" && r.discarded == 6, "sisa di akhir")?;
+    let (text, _) = run("[1, 2x, 3]", Format::Json)?.unwrap();
+    ensure(text == "[1]", "angka rusak ikut dipertahankan")?;
+    for hopeless in ["", "{\"a\":", "sampah", "[,]"] {
+        ensure(run(hopeless, Format::Json)?.is_none() && !out.exists(), "mengaku pulih")?;
+    }
+    let (text, r) = run("{\"a\":1}\nrusak\n[2,]\n\n3\n", Format::JsonLines)?.unwrap();
+    ensure(text == "{\"a\":1}\n[2]\n3\n" && r.dropped == 2 && r.dropped_lines == [2, 4], "jsonl")
+}
+
 pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
     let _ = fs::remove_dir_all(dir);
     let json = dir.join("t.json");
@@ -546,6 +573,7 @@ pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
         ("20 hapus backup dan ruang", run(delete_rules(dir))),
         ("21 semua backup dan yatim", run(library(dir))),
         ("22 pretty print dan minify", run(formatting(dir))),
+        ("23 recovery mode", run(recovery(dir))),
         ("14 raw: potongan, baris, cari", run(raw_view(&dir.join("r.json")))),
         ("15 raw: undo/redo", run(raw_edit(&dir.join("u.json")))),
         (
