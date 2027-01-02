@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, Pressable, View, StyleSheet } from 'react-native';
 import { Button, Text, TextInput, themed, Chip } from './ui';
+import Bulk from './Bulk';
+import type { Drafts } from './drafts';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import { call, path, type Seg } from './engine';
 
@@ -16,9 +18,13 @@ type Props = {
   version: number;
   disabled: boolean;
   onPick: (chain: Seg[]) => void;
+  edits: Drafts;
+  locked: boolean;
+  onBulk: (next: Drafts) => void;
 };
 
-export default function Search({ uri, lines, drafts, version, disabled, onPick }: Props) {
+export default function Search({ uri, lines, drafts, version, disabled, onPick, edits, locked, onBulk }: Props) {
+  const [bulk, setBulk] = useState(false);
   const styles = useStyles();
   const [text, setText] = useState('');
   const [inKey, setInKey] = useState(true);
@@ -94,7 +100,18 @@ export default function Search({ uri, lines, drafts, version, disabled, onPick }
         <Button title="Cari" onPress={start} disabled={disabled || (!!text && !inKey && !inValue)} />
         <Button title="Batal" onPress={cancel} disabled={!running} />
         <Button title="Berikutnya" onPress={() => go(false)} disabled={disabled || !more} />
+        <Button title="Edit massal" onPress={() => { cancel(); query.current = [text, inKey, inValue, types]; setBulk(true); }} disabled={disabled || locked || (!text && !types) || (!!text && !inKey && !inValue)} />
       </View>
+      {bulk && (
+        <Bulk
+          slot={0}
+          lines={lines}
+          drafts={edits}
+          begin={() => call(Engine.searchStart(uri, ...query.current!, drafts, ''))}
+          onClose={() => { setBulk(false); go(true); }}
+          onApply={(next) => { setBulk(false); onBulk(next); }}
+        />
+      )}
       <Text>{info}</Text>
       <FlatList
         data={hits}

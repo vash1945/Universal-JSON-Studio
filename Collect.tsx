@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, Pressable, ScrollView, View, StyleSheet } from 'react-native';
 import { Button, Text, themed, Chip } from './ui';
+import Bulk from './Bulk';
+import type { Drafts } from './drafts';
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import { call, keyText, path, type Seg } from './engine';
 
@@ -14,15 +16,18 @@ type Item = { key: string | null; start: number; end: number; kind: string; prev
 type Props = {
   uri: string;
   lines: boolean;
-  edits: Record<number, { value: string }>;
+  edits: Drafts;
   patches: string;
   reload: number;
   disabled: boolean;
   onEdit: (item: Item) => void;
   onPick: (chain: Seg[]) => void;
+  locked: boolean;
+  onBulk: (next: Drafts) => void;
 };
 
-export default function Collect({ uri, lines, edits, patches, reload, disabled, onEdit, onPick }: Props) {
+export default function Collect({ uri, lines, edits, patches, reload, disabled, onEdit, onPick, locked, onBulk }: Props) {
+  const [bulk, setBulk] = useState(false);
   const styles = useStyles();
   const [names, setNames] = useState<[string, number][]>([]);
   const [keys, setKeys] = useState<string[]>([]);
@@ -137,7 +142,18 @@ export default function Collect({ uri, lines, edits, patches, reload, disabled, 
       <View style={styles.row}>
         <Button title="Kumpulkan" onPress={collect} disabled={disabled || running || !keys.length} />
         <Button title="Berikutnya" onPress={page} disabled={disabled || !more} />
+        <Button title="Edit massal" onPress={() => { cancel(); setInfo(''); setBulk(true); }} disabled={disabled || locked || running || !keys.length} />
       </View>
+      {bulk && (
+        <Bulk
+          slot={SLOT}
+          lines={lines}
+          drafts={edits}
+          begin={() => start(0, keys, '')}
+          onClose={() => setBulk(false)}
+          onApply={(next) => { setBulk(false); onBulk(next); }}
+        />
+      )}
       <Text>{info}</Text>
       <FlatList
         data={hits}

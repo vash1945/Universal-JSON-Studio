@@ -4,6 +4,7 @@ import { Button, Text, TextInput, themed, ThemeContext, light, dark } from './ui
 import Engine from './modules/ujs-engine/src/UjsEngineModule';
 import Backups from './Backups';
 import Collect from './Collect';
+import * as history from './drafts';
 import ContainerEditor from './ContainerEditor';
 import Editor from './Editor';
 import RawView from './Raw';
@@ -56,7 +57,8 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
   const styles = useStyles();
   const [doc, setDoc] = useState<Doc | null>(null);
   const [kids, setKids] = useState<Record<number, Kids>>({});
-  const [drafts, setDrafts] = useState<Record<number, { end: number; value: string; box?: boolean }>>({});
+  const [changes, setChanges] = useState(history.empty);
+  const drafts = changes.now;
   const [box, setBox] = useState<{ item: Item; text: string; original: string } | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [pending, setPending] = useState(false);
@@ -142,7 +144,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
     const lines = name.toLowerCase().endsWith('.jsonl');
     if (!lines && !name.toLowerCase().endsWith('.json')) throw new Error('Pilih file .json atau .jsonl');
     setKids({});
-    setDrafts({});
+    setChanges(history.empty);
     setBox(null);
     setRawDirty(false);
     // File yang sama: Search tetap terpasang agar kuerinya bisa diulang.
@@ -198,6 +200,16 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       }),
     );
 
+  // Semua perubahan draft lewat sini agar hasil pencarian ikut diperbarui.
+  const change = (next: history.History) => {
+    setChanges(next);
+    setVersion((v) => v + 1);
+  };
+  const applyBulk = (next: history.Drafts) => {
+    change(history.push(changes, next));
+    setStatus('Perubahan massal masuk draft. Tekan Simpan untuk menulis, atau Undo untuk membatalkan.');
+  };
+
   const openBox = (item: Item) => {
     if (busy || !doc) return;
     if (rawDirty) return setStatus('Ada draft Raw. Simpan atau buang dulu di tab Raw.');
@@ -216,14 +228,11 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
     if (!box) return;
     if (doc?.lines && /[\r\n]/.test(value)) return Alert.alert('Tidak valid', 'Record .jsonl tidak boleh berisi baris baru.');
     const { item, original } = box;
-    setDrafts((d) => {
-      const next = { ...d };
-      if (value === original) delete next[item.start];
-      else next[item.start] = { end: item.end, value, box: true };
-      return next;
-    });
+    const next = { ...drafts };
+    if (value === original) delete next[item.start];
+    else next[item.start] = { end: item.end, value, box: true };
     setBox(null);
-    setVersion((v) => v + 1);
+    change(history.push(changes, next));
   };
 
   const press = (item: Item) => {
@@ -253,14 +262,11 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
   };
 
   const apply = (item: Item, value: string) => {
-    setDrafts((d) => {
-      const next = { ...d };
-      if (value === item.preview) delete next[item.start];
-      else next[item.start] = { end: item.end, value };
-      return next;
-    });
+    const next = { ...drafts };
+    if (value === item.preview) delete next[item.start];
+    else next[item.start] = { end: item.end, value };
     setEditing(null);
-    setVersion((v) => v + 1);
+    if (next[item.start]?.value !== drafts[item.start]?.value) change(history.push(changes, next));
   };
 
   const rows: Row[] = [];
@@ -302,6 +308,8 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
         <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
       </View>
       <View style={styles.bar}>
+        <Button title={`↶ ${changes.past.length}`} disabled={busy || !changes.past.length} onPress={() => change(history.undo(changes))} />
+        <Button title={`↷ ${changes.future.length}`} disabled={busy || !changes.future.length} onPress={() => change(history.redo(changes))} />
         <Button title="Pohon" onPress={() => setTab('tree')} disabled={tab === 'tree'} />
         <Button title="Cari" onPress={() => setTab('search')} disabled={tab === 'search' || !doc?.tree || boxDraft} />
         <Button title="Koleksi" onPress={() => setTab('collect')} disabled={tab === 'collect' || !doc?.tree || boxDraft} />
@@ -311,12 +319,12 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       <Text selectable>{busy ? 'Memproses…' : status}</Text>
       <View style={[styles.fill, tab !== 'search' && styles.hidden]}>
         {doc?.tree && (
-          <Search key={doc.uri} uri={doc.uri} lines={doc.lines} drafts={patches} version={version} disabled={busy} onPick={reveal} />
+          <Search key={doc.uri} uri={doc.uri} lines={doc.lines} drafts={patches} version={version} disabled={busy} onPick={reveal} edits={drafts} locked={rawDirty} onBulk={applyBulk} />
         )}
       </View>
       <View style={[styles.fill, tab !== 'collect' && styles.hidden]}>
         {doc?.tree && (
-          <Collect key={doc.uri} uri={doc.uri} lines={doc.lines} edits={drafts} patches={patches} reload={reload} disabled={busy} onEdit={press} onPick={reveal} />
+          <Collect key={doc.uri} uri={doc.uri} lines={doc.lines} edits={drafts} patches={patches} reload={reload} disabled={busy} onEdit={press} onPick={reveal} locked={rawDirty} onBulk={applyBulk} />
         )}
       </View>
       <View style={[styles.fill, tab !== 'table' && styles.hidden]}>
