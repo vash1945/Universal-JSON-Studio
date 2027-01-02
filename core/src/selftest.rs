@@ -1,7 +1,7 @@
 //! Tujuh kriteria irisan pertama Fase 1. Dijalankan `cargo test` dan tombol
 //! "Uji 7 kriteria" di HP, memakai kode yang sama dengan aplikasi.
 
-use crate::{backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
+use crate::{history, backup, backups, hash, restore, restore_named, save, Child, Format, Hit, Index, Patch, Query, Raw, Searcher, RAW_WINDOW};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -347,6 +347,30 @@ fn container_edit(dir: &Path) -> io::Result<()> {
     ensure(fs::read(&p)? == want.as_bytes(), "byte di luar object berubah")
 }
 
+fn saved_history(dir: &Path) -> io::Result<()> {
+    let (p, work) = (dir.join("h.json"), dir.join("h-work"));
+    let v0 = "{\n \"a\": 1,\n \"b\": \"dua\"\n}";
+    fs::write(&p, v0)?;
+    let mut file = File::options().read(true).write(true).open(&p)?;
+    let at = |s: &str, what: &str| s.find(what).unwrap() as u64;
+    let one = Patch { start: at(v0, "1,"), end: at(v0, "1,") + 1, bytes: "100".into() };
+    save(&mut file, &work, Format::Json, &[one], hash(v0.as_bytes())?)?;
+    let v1 = fs::read_to_string(&p)?;
+    let two = Patch { start: at(&v1, "\"dua"), end: at(&v1, "\"dua") + 5, bytes: "null".into() };
+    save(&mut file, &work, Format::Json, &[two], hash(v1.as_bytes())?)?;
+
+    let list = backups(&work)?;
+    ensure(list.len() == 2, "jumlah versi salah")?;
+    let get = |i: usize| history(&work, &list[i].0)?.ok_or_else(|| io::Error::new(io::ErrorKind::Other, "catatan hilang"));
+    let (new, old) = (get(0)?, get(1)?);
+    ensure(new.total == 1 && new.changes[0].before == b"\"dua\"" && new.changes[0].after == b"null", "sebelum/sesudah salah")?;
+    ensure(new.changes[0].line == 3 && new.changes[0].context == b" \"b\": ", "lokasi salah")?;
+    ensure(old.changes[0].before == b"1" && old.changes[0].after == b"100" && old.changes[0].line == 2, "catatan pertama salah")?;
+    restore_named(&mut file, &work, &list[1].0)?;
+    ensure(fs::read(&p)? == v0.as_bytes(), "versi lama tidak pulih")?;
+    ensure(history(&work, &backups(&work)?[0].0)?.is_none(), "backup pemulihan tak boleh punya catatan")
+}
+
 pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
     let _ = fs::remove_dir_all(dir);
     let json = dir.join("t.json");
@@ -425,6 +449,7 @@ pub fn selftest(dir: &Path) -> Vec<(&'static str, Check)> {
         ),
         ("17 backup manual dan pilih versi", run(manual_backup(dir))),
         ("18 simpan edit object/array", run(container_edit(dir))),
+        ("19 riwayat sebelum/sesudah", run(saved_history(dir))),
         ("14 raw: potongan, baris, cari", run(raw_view(&dir.join("r.json")))),
         ("15 raw: undo/redo", run(raw_edit(&dir.join("u.json")))),
         (

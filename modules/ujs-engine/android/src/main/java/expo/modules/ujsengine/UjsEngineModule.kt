@@ -143,7 +143,7 @@ class UjsEngineModule : Module() {
     }
 
     AsyncFunction("backup") { uri: String, op: String, name: String ->
-      if (op != "list") requireSpace(uri)
+      if (op == "create" || op == "restore") requireSpace(uri)
       Native.backup(detach(uri, if (op == "restore") "rw" else "r"), workDir(uri), op, name)
     }
 

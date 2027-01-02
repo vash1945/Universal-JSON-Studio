@@ -302,7 +302,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
         {pending ? (
           <Button title="Pulihkan" onPress={restore} disabled={busy} />
         ) : (
-          <Button title="Backup" onPress={() => setShowBackups(true)} disabled={busy || !doc} />
+          <Button title="Riwayat" onPress={() => setShowBackups(true)} disabled={busy || !doc} />
         )}
         <Button title={themeLabel} onPress={onTheme} />
         <Button title="Uji" onPress={() => run(async () => setStatus(await Engine.selfTest()))} disabled={busy} />
@@ -410,6 +410,7 @@ function Main({ themeLabel, onTheme }: { themeLabel: string; onTheme: () => void
       {showBackups && doc && (
         <Backups
           uri={doc.uri}
+          lines={doc.lines}
           onClose={() => setShowBackups(false)}
           onRestored={() => {
             setShowBackups(false);

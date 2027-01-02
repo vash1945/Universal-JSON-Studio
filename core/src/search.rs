@@ -3,7 +3,7 @@
 
 use crate::tree::{Cur, WS};
 use crate::{Format, Index};
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
 const PREVIEW: usize = 200;
@@ -95,6 +95,7 @@ pub struct Searcher<R: Read + Seek> {
     pub names: BTreeMap<String, u64>,
     pub names_full: bool,
     sort: Option<Sort>,
+    targets: Option<HashSet<u64>>,
 }
 
 const MAX_NAMES: usize = 1000;
@@ -267,7 +268,14 @@ impl<R: Read + Seek> Searcher<R> {
             names: BTreeMap::new(),
             names_full: false,
             sort: None,
+            targets: None,
         })
+    }
+
+    /// Cocokkan hanya node yang mulai di posisi ini (untuk mencari jalurnya).
+    pub fn targets(mut self, at: HashSet<u64>) -> Self {
+        self.targets = Some(at);
+        self
     }
 
     /// Hasil diurutkan menurut nilai; tiap halaman memindai file sekali.
@@ -429,7 +437,10 @@ impl<R: Read + Seek> Searcher<R> {
         } else {
             key_found
         };
-        let matched = text_ok && (q.types.is_empty() || q.types.contains(kind));
+        let matched = match &self.targets {
+            Some(t) => t.contains(&start),
+            None => text_ok && (q.types.is_empty() || q.types.contains(kind)),
+        };
         let hit = matched.then(|| Hit {
             end,
             original,

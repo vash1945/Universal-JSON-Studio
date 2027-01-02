@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use ujs_core::{backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
+use ujs_core::{history, backup, backups, restore_named, pending, restore, save, selftest, Format, HashReader, Index, Patch, Query, Raw, Searcher, Window};
 
 /// Satu file terbuka pada satu waktu: (indeks, hash isi).
 static SESSION: Mutex<Option<(Index, u64)>> = Mutex::new(None);
@@ -167,15 +167,71 @@ fn read(mut file: File, start: u64, end: u64) -> io::Result<String> {
 }
 
 /// op: "list", "create", atau "restore".
+fn chain_json(chain: &[ujs_core::Seg]) -> String {
+    let parts: Vec<String> = chain
+        .iter()
+        .map(|g| format!("{{\"start\":{},\"index\":{},\"key\":{}}}", g.start, g.index, g.key.as_deref().map_or("null".into(), text)))
+        .collect();
+    format!("[{}]", parts.join(","))
+}
+
+/// Jalur JSON tiap perubahan, dicari di file versi lama. Hanya untuk file <= 50 MB.
+fn paths(backup: &Path, format: Format, at: std::collections::HashSet<u64>) -> io::Result<std::collections::HashMap<u64, String>> {
+    let mut out = std::collections::HashMap::new();
+    if std::fs::metadata(backup)?.len() > 50 << 20 {
+        return Ok(out);
+    }
+    let (report, index) = Index::open(File::open(backup)?, format, 64 * 1024)?;
+    if format == Format::Json && !report.is_valid() {
+        return Ok(out);
+    }
+    let mut s = Searcher::new(File::open(backup)?, Query::default(), Default::default())?.targets(at);
+    while !s.done {
+        for hit in s.step(&index, 500, u64::MAX)? {
+            if let Some(last) = hit.chain.last() {
+                out.insert(last.start, chain_json(&hit.chain));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn detail(dir: &Path, name: &str, format: Format) -> io::Result<String> {
+    if !backups(dir)?.iter().any(|b| b.0 == name) {
+        return Err(other("versi tidak ditemukan"));
+    }
+    let log = history(dir, name)?.ok_or_else(|| other("versi ini tidak punya catatan perubahan"))?;
+    let at = log.changes.iter().map(|c| c.start).collect();
+    let found = paths(&dir.join(name), format, at)?;
+    let changes: Vec<String> = log
+        .changes
+        .iter()
+        .map(|c| {
+            format!(
+                "{{\"line\":{},\"context\":{},\"before\":{},\"after\":{},\"chain\":{}}}",
+                c.line, text(&c.context), text(&c.before), text(&c.after),
+                found.get(&c.start).map_or("null", String::as_str)
+            )
+        })
+        .collect();
+    Ok(format!("{{\"total\":{},\"changes\":[{}]}}", log.total, changes.join(",")))
+}
+
 fn backup_op(mut file: File, dir: &Path, op: &str, name: &str) -> io::Result<String> {
     match op {
         "create" => drop(backup(&mut file, dir)?),
         "restore" => restore_named(&mut file, dir, name)?,
+        "detail" => return detail(dir, name, Format::Json),
+        "detail-jsonl" => return detail(dir, name, Format::JsonLines),
         _ => {}
     }
     let items: Vec<String> = backups(dir)?
         .iter()
-        .map(|(n, size, ms)| format!("{{\"name\":{},\"size\":{size},\"time\":{ms}}}", quote(n)))
+        .map(|(n, size, ms)| {
+            // Jumlah perubahan; null = backup tanpa catatan.
+            let total = history(dir, n).ok().flatten().map_or("null".into(), |l| l.total.to_string());
+            format!("{{\"name\":{},\"size\":{size},\"time\":{ms},\"changes\":{total}}}", quote(n))
+        })
         .collect();
     Ok(format!("{{\"items\":[{}]}}", items.join(",")))
 }

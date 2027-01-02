@@ -1,22 +1,20 @@
-# Universal JSON Studio: Fase 2, irisan 1 (Edit Massal + Undo/Redo)
+# Universal JSON Studio: Fase 2, irisan 2 (Riwayat + Diff Viewer)
 
-Build: push ke main. Tombol "Uji" (18 pemeriksaan core, tidak berubah) harus tetap LOLOS.
+Build: push ke main. Tombol "Uji": 19 pemeriksaan core harus LOLOS.
 
-## Uji di HP
+## Uji di HP (tombol "Riwayat")
 | Kriteria | Cara |
 |---|---|
-| Sasaran | Koleksi: pilih key; atau Cari: isi teks/tipe; tekan "Edit massal" |
-| Preview | Jumlah dan daftar "lama → baru" tampil; Batal tidak mengubah apa pun |
-| Isi dengan nilai | Satu nilai (String/Number/Boolean/Null) ke semua sasaran |
-| Ganti teks | Hanya nilai string yang memuat teks itu yang berubah |
-| Konfirmasi | Terapkan hanya masuk draft; file berubah setelah Simpan |
-| Undo/Redo | Satu edit massal = satu langkah; campur dengan edit satuan |
-| Byte asli | Setelah Simpan, bagian lain tetap sama (cek di Raw) |
-| Backup | Versi sebelum edit massal bisa dipulihkan |
+| Tercatat | Simpan dari Pohon, edit massal, editor ✎, dan Raw: masing-masing muncul sebagai satu versi |
+| Permanen | Tutup paksa aplikasi, buka file lagi: riwayat masih ada |
+| Sebelum/sesudah | "Lihat": nilai lama (−) dan baru (+) beserta lokasinya |
+| Pulihkan | "Pulihkan versi sebelumnya" mengembalikan isi sebelum penyimpanan itu |
+| JSONL | Ulangi pada .jsonl: lokasi tampil sebagai "baris N: $..." |
+| File besar | Simpan pada file > 50 MB: lokasi tampil sebagai nomor baris |
 
 ## Batasan
-- Maksimal 5000 sasaran per operasi (draft disimpan di memori).
-- Hanya nilai skalar; object/array dilewati.
-- "Ganti teks" melewati string lebih dari 200 byte dan melaporkan jumlahnya.
-- Undo/Redo maksimal 50 langkah, dikosongkan setelah Simpan (riwayat permanen: irisan berikut).
-- Tab Raw tetap punya Undo/Redo sendiri.
+- Rincian maksimal 200 perubahan per versi; nilai dipotong pada 300 byte.
+- Perubahan dari Raw ditampilkan sebagai potongan teks yang berbeda, bukan nilai utuh.
+- Diff per penyimpanan; membandingkan dua versi sembarang belum ada.
+- Tiap versi menyimpan salinan penuh file dan belum bisa dihapus.
+- Riwayat hilang bila aplikasi dihapus. Penyimpanan sebelum versi ini tidak punya catatan.

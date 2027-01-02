@@ -154,6 +154,7 @@ pub(crate) fn commit(
 
     let backup = copy_to_backup(file, dir)?;
 
+    let log = crate::history::describe(file, patches)?;
     journal(dir, &backup)?;
     if let Err(e) = overwrite(file, &tmp) {
         // Coba kembalikan isi lama; jurnal tetap ada bila ini pun gagal.
@@ -162,6 +163,8 @@ pub(crate) fn commit(
     }
     fs::remove_file(dir.join(JOURNAL))?;
     fs::remove_file(&tmp)?;
+    // Data sudah tersimpan: gagal mencatat riwayat tidak boleh dilaporkan sebagai gagal simpan.
+    let _ = crate::history::write(&backup, &log);
     Ok(Saved { backup, unchanged })
 }
 
